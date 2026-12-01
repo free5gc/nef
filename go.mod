@@ -2,14 +2,10 @@ module github.com/free5gc/nef
 
 go 1.26.2
 
-// TEMPORARY: points to the free5gc/openapi#85 branch (Nnef_UEId models) until
-// it merges upstream. Replace with the upstream pseudo-version once merged.
-replace github.com/free5gc/openapi => github.com/ALIIQBAL786/openapi v1.2.5-0.20261127070225-2bd459b81cfb
-
 require (
 	github.com/asaskevich/govalidator v0.0.0-20210307081110-f21760c49a8d
 	github.com/davecgh/go-spew v1.1.1
-	github.com/free5gc/openapi v1.3.1-0.20261104070955-7fad8e868cb2
+	github.com/free5gc/openapi v1.3.1-0.20261130024651-2520c432d4ed
 	github.com/free5gc/util v1.4.1-0.20261118044530-a14766fe79d2
 	github.com/gin-contrib/cors v1.3.1
 	github.com/gin-gonic/gin v1.10.0
