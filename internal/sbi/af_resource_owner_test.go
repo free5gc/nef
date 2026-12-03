@@ -13,6 +13,7 @@ import (
 	"github.com/free5gc/nef/internal/sbi/notifier"
 	"github.com/free5gc/nef/internal/sbi/processor"
 	"github.com/free5gc/nef/pkg/factory"
+	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/openapi/oauth"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -78,6 +79,11 @@ func TestAFResourceOwnerRoutes(t *testing.T) {
 		check(http.MethodGet, path, token("", svc.scope), http.StatusForbidden)
 		check(http.MethodGet, path, token(owner, svc.scope), http.StatusOK)
 		check(http.MethodGet, strings.Replace(path, af, "unmapped", 1), token(owner, svc.scope), http.StatusForbidden)
+		// Existing records must survive every denied write, including collection deletion.
+		sub := &context.AfSubscription{SubID: "sub", TiSub: &models.Nef_TrafInfl_TrafficInfluSub{Dnn: "internet"}}
+		trans := &context.AfPfdTransaction{TransID: "transaction", ExtAppIDs: map[string]struct{}{"app": {}}}
+		record.Subs[sub.SubID] = sub
+		record.PfdTrans[trans.TransID] = trans
 		foreign := token(other, svc.scope)
 		for _, route := range server.router.Routes() {
 			if strings.HasPrefix(route.Path, svc.prefix+"/") {
@@ -86,6 +92,12 @@ func TestAFResourceOwnerRoutes(t *testing.T) {
 			}
 		}
 		require.Same(t, record, a.ctx.GetAf(af))
+		require.Same(t, sub, record.Subs[sub.SubID])
+		require.Equal(t, "internet", sub.TiSub.Dnn)
+		require.Same(t, trans, record.PfdTrans[trans.TransID])
+		require.Contains(t, trans.ExtAppIDs, "app")
+		delete(record.Subs, sub.SubID)
+		delete(record.PfdTrans, trans.TransID)
 	}
 	require.NoError(t, a.ctx.SetOAuth2Required(false))
 	check(http.MethodGet, factory.PfdMngResUriPrefix+"/"+af+"/transactions", "", http.StatusOK)
