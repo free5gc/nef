@@ -60,9 +60,7 @@ func NewServer(nef nef, tlsKeyLogPath string) (*Server, error) {
 			authCheck := nef_util.NewRouterAuthorizationCheck(models.Nrf_NFMgmt_ServiceName_NNEF_PFDMANAGEMENT)
 
 			pfdMngGroup := s.router.Group(factory.PfdMngResUriPrefix)
-			pfdMngGroup.Use(func(c *gin.Context) {
-				authCheck.Check(c, s.Context())
-			})
+			pfdMngGroup.Use(s.authorizeAFResource(models.Nrf_NFMgmt_ServiceName_NNEF_PFDMANAGEMENT, "scsAsID"))
 			applyRoutes(pfdMngGroup, s.getPFDManagementRoutes())
 
 			pfdFGroup := s.router.Group(factory.NefPfdMngResUriPrefix)
@@ -82,11 +80,8 @@ func NewServer(nef nef, tlsKeyLogPath string) (*Server, error) {
 
 		case factory.ServiceTraffInflu:
 			// 3gpp-traffic-influence is an AF-facing API (3GPP TS 29.522);
-			authCheck := nef_util.NewRouterAuthorizationCheck(models.Nrf_NFMgmt_ServiceName_3GPP_TRAFFIC_INFLUENCE)
 			tiGroup := s.router.Group(factory.TraffInfluResUriPrefix)
-			tiGroup.Use(func(c *gin.Context) {
-				authCheck.Check(c, s.Context())
-			})
+			tiGroup.Use(s.authorizeAFResource(models.Nrf_NFMgmt_ServiceName_3GPP_TRAFFIC_INFLUENCE, "afID"))
 			applyRoutes(tiGroup, s.getTrafficInfluenceRoutes())
 
 		case factory.ServiceNefMonitoringEvent:
@@ -175,4 +170,22 @@ func (s *Server) startServer(wg *sync.WaitGroup) {
 		logger.SBILog.Errorf("SBI server error: %+v", err)
 	}
 	logger.SBILog.Warnf("SBI server (listen on %s) stopped", s.httpServer.Addr)
+}
+
+func (s *Server) authorizeAFResource(service models.Nrf_NFMgmt_ServiceName, pathParam string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		headers := c.Request.Header.Values("Authorization")
+		if len(headers) > 1 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		allowed, err := s.Context().AuthorizeAFResource(c.GetHeader("Authorization"), service, c.Param(pathParam))
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid access token"})
+			return
+		}
+		if !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "resource owner not authorized"})
+		}
+	}
 }
