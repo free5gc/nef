@@ -176,16 +176,27 @@ func (s *Server) authorizeAFResource(service models.Nrf_NFMgmt_ServiceName, path
 	return func(c *gin.Context) {
 		headers := c.Request.Header.Values("Authorization")
 		if len(headers) > 1 {
-			c.AbortWithStatus(http.StatusBadRequest)
+			abortAFResourceProblem(c, http.StatusBadRequest, "multiple Authorization headers")
 			return
 		}
 		allowed, err := s.Context().AuthorizeAFResource(c.GetHeader("Authorization"), service, c.Param(pathParam))
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid access token"})
+			c.Header("WWW-Authenticate", `Bearer realm="nef"`)
+			abortAFResourceProblem(c, http.StatusUnauthorized, "invalid access token")
 			return
 		}
 		if !allowed {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "resource owner not authorized"})
+			abortAFResourceProblem(c, http.StatusForbidden, "resource owner not authorized")
 		}
 	}
+}
+
+// AF-facing error responses use ProblemDetails (TS 29.122 Rel-17, clause 5.2.6).
+func abortAFResourceProblem(c *gin.Context, status int, detail string) {
+	c.Header("Content-Type", "application/problem+json")
+	c.AbortWithStatusJSON(status, models.ProblemDetails{
+		Status: int32(status),
+		Title:  http.StatusText(status),
+		Detail: detail,
+	})
 }

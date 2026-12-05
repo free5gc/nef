@@ -1,6 +1,7 @@
 package sbi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -61,13 +62,29 @@ func TestAFResourceOwnerRoutes(t *testing.T) {
 		require.NoError(t, signErr)
 		return "Bearer " + raw
 	}
-	check := func(method, path, bearer string, want int) {
+	check := func(method, path, bearer string, want int, additionalHeaders ...string) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 		req.Header.Set("Authorization", bearer)
+		for _, header := range additionalHeaders {
+			req.Header.Add("Authorization", header)
+		}
 		w := httptest.NewRecorder()
 		server.router.ServeHTTP(w, req)
 		require.Equal(t, want, w.Code, "%s %s", method, path)
+		if want == http.StatusBadRequest || want == http.StatusUnauthorized || want == http.StatusForbidden {
+			require.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+			var problem models.ProblemDetails
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			require.Equal(t, int32(want), problem.Status)
+			require.Equal(t, http.StatusText(want), problem.Title)
+			require.NotEmpty(t, problem.Detail)
+		}
+		if want == http.StatusUnauthorized {
+			require.Equal(t, `Bearer realm="nef"`, w.Header().Get("WWW-Authenticate"))
+		} else {
+			require.Empty(t, w.Header().Get("WWW-Authenticate"))
+		}
 	}
 	for _, svc := range []struct{ prefix, scope, collection, param string }{
 		{factory.TraffInfluResUriPrefix, factory.ServiceTraffInflu, "subscriptions", ":afID"},
@@ -75,6 +92,8 @@ func TestAFResourceOwnerRoutes(t *testing.T) {
 	} {
 		path := svc.prefix + "/" + af + "/" + svc.collection
 		check(http.MethodGet, path, "", http.StatusUnauthorized)
+		check(http.MethodGet, path, "Bearer invalid", http.StatusUnauthorized)
+		check(http.MethodGet, path, token(owner, svc.scope), http.StatusBadRequest, token(owner, svc.scope))
 		check(http.MethodGet, path, token(owner, "unrelated"), http.StatusUnauthorized)
 		check(http.MethodGet, path, token("", svc.scope), http.StatusForbidden)
 		check(http.MethodGet, path, token(owner, svc.scope), http.StatusOK)
