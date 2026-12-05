@@ -10,6 +10,7 @@ import (
 	"github.com/free5gc/nef/pkg/factory"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/openapi/oauth"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -289,6 +290,10 @@ func (c *NefContext) AuthorizationCheck(token string, serviceName models.Nrf_NFM
 		logger.CtxLog.Debugf("NefContext::AuthorizationCheck: OAuth2 not required")
 		return nil
 	}
+	return c.verifyOAuth(token, serviceName)
+}
+
+func (c *NefContext) verifyOAuth(token string, serviceName models.Nrf_NFMgmt_ServiceName) error {
 	logger.CtxLog.Debugf(
 		"NefContext::AuthorizationCheck: tokenPresent[%t] serviceName[%s]",
 		token != "", serviceName,
@@ -296,4 +301,31 @@ func (c *NefContext) AuthorizationCheck(token string, serviceName models.Nrf_NFM
 	return oauth.VerifyOAuth(token, string(serviceName), oauth.AudiencePolicy{
 		NFInstanceID: c.nfInstID, NFType: models.Nrf_NFMgmt_NFType_NEF,
 	}, c.nrfNfInstanceID, c.Config().NrfCertPem())
+}
+
+// AuthorizeAFResource checks the scope and the provisioned owner before the AF handler runs.
+// With OAuth disabled the deployment retains its existing unauthenticated behavior.
+func (c *NefContext) AuthorizeAFResource(
+	token string, service models.Nrf_NFMgmt_ServiceName, owner string,
+) (bool, error) {
+	if !c.OAuth2Required {
+		return true, nil
+	}
+	if err := c.verifyOAuth(token, service); err != nil {
+		return false, err
+	}
+	// VerifyOAuth validated this exact credential but does not return the claims.
+	fields := strings.Fields(token)
+	if len(fields) != 2 {
+		return false, fmt.Errorf("invalid bearer credential")
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(fields[1], claims); err != nil {
+		return false, err
+	}
+	subject, err := claims.GetSubject()
+	if err != nil || subject == "" {
+		return false, nil
+	}
+	return c.Config().Configuration.AFResourceOwners[owner] == subject, nil
 }

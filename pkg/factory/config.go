@@ -89,6 +89,9 @@ type Info struct {
 }
 
 type Configuration struct {
+	// AFResourceOwners maps each provisioned AF or SCS/AS path ID to its NRF-issued token subject.
+	AFResourceOwners map[string]string `yaml:"afResourceOwners,omitempty" valid:"-"`
+
 	ReadIdleTimeout *time.Duration `yaml:"readIdleTimeout,omitempty" valid:"optional"`
 	PingTimeout     *time.Duration `yaml:"pingTimeout,omitempty" valid:"optional"`
 	IdleTimeout     *time.Duration `yaml:"idleTimeout,omitempty" valid:"optional"`
@@ -110,6 +113,13 @@ type Logger struct {
 }
 
 func (c *Configuration) validate() (bool, error) {
+	for owner, subject := range c.AFResourceOwners {
+		id, err := uuid.Parse(subject)
+		if strings.TrimSpace(owner) == "" || strings.Contains(owner, "/") || err != nil ||
+			id.Version() != 4 || id.String() != subject {
+			return false, fmt.Errorf("invalid AF owner %q: expected a path ID and canonical UUIDv4 subject", owner)
+		}
+	}
 	if c.NfInstanceId == "" {
 		c.NfInstanceId = uuid.New().String()
 	}

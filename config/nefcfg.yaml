@@ -13,6 +13,10 @@ configuration:
       key: cert/nef.key # NEF TLS Private key
   nrfUri: http://127.0.0.10:8000 # A valid URI of NRF
   nrfCertPem: cert/nrf.pem # NRF Certificate
+  # OAuth-enabled Traffic Influence and external PFD Management require an owner for each path ID.
+  # Use the AF's registered NF instance ID (the NRF access token subject). Unlisted IDs are denied.
+  # afResourceOwners:
+  #   example-af: 5f20bbda-8d50-409d-806d-5dcd59772aa9
   serviceList: # the SBI services provided by this NEF
     - serviceName: nnef-pfdmanagement  # Nnef_PFDManagement Service (also mounts /3gpp-pfd-management)
     - serviceName: nnef-oam            # OAM service
