@@ -172,6 +172,13 @@ func (s *nnrfService) processRegisterResponse(nf *models.Nrf_NFMgmt_NFProfile, a
 	}
 	nefContext := s.consumer.Context()
 	if applyOAuth2 {
+		if oauth2 {
+			if err := openapi.ValidateOAuthTLS(
+				nefContext.Config().Configuration.Sbi.Scheme, nefContext.Config().NrfUri(),
+			); err != nil {
+				return err
+			}
+		}
 		return nefContext.SetOAuth2Required(oauth2)
 	} else if oauth2 != nefContext.OAuth2Required {
 		logger.ConsumerLog.Warnf("NRF OAuth2 setting changed to %v, restart NEF to apply it", oauth2)
