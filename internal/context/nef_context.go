@@ -20,6 +20,7 @@ type nef interface {
 
 // NFContext is the interface used by middleware to perform inbound OAuth2 token checks.
 type NFContext interface {
+	OAuth2Enabled() bool
 	AuthorizationCheck(token string, serviceName models.Nrf_NFMgmt_ServiceName) error
 }
 
@@ -328,4 +329,8 @@ func (c *NefContext) AuthorizeAFResource(
 		return false, nil
 	}
 	return c.Config().Configuration.AFResourceOwners[owner] == subject, nil
+}
+
+func (c *NefContext) OAuth2Enabled() bool {
+	return c.OAuth2Required
 }
