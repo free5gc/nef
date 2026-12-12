@@ -127,6 +127,7 @@ func (p *Processor) PostPFDManagementTransactions(
 
 	af.PfdTrans[afPfdTr.TransID] = afPfdTr
 	afPfdTr.Log.Infoln("PFD Management Transaction is added")
+	p.Context().SavePfdTrans(scsAsID, afPfdTr)
 
 	nefCtx.AddAf(af)
 
@@ -171,6 +172,7 @@ func (p *Processor) DeletePFDManagementTransactions(c *gin.Context, scsAsID stri
 			})
 		}
 		delete(af.PfdTrans, afPfdTr.TransID)
+		p.Context().DeletePfdTrans(scsAsID, afPfdTr.TransID)
 		afPfdTr.Log.Infoln("PFD Management Transaction is deleted")
 	}
 
@@ -311,6 +313,7 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 		return
 	}
 
+	p.Context().SavePfdTrans(scsAsID, afPfdTr)
 	pfdMng.Self = p.genPfdManagementURI(scsAsID, afPfdTr.TransID)
 
 	c.JSON(http.StatusOK, pfdMng)
@@ -361,6 +364,7 @@ func (p *Processor) DeleteIndividualPFDManagementTransaction(
 		})
 	}
 	delete(af.PfdTrans, afPfdTr.TransID)
+	p.Context().DeletePfdTrans(scsAsID, afPfdTr.TransID)
 	afPfdTr.Log.Infoln("PFD Management Transaction is deleted")
 
 	// TODO: Remove AfCtx if its subscriptions and transactions are both empty
@@ -474,6 +478,7 @@ func (p *Processor) DeleteIndividualApplicationPFDManagement(
 		return
 	}
 	afPfdTr.DeleteExtAppID(appID)
+	p.Context().SavePfdTrans(scsAsID, afPfdTr)
 	pfdNotifyContext.AddNotification(appID, &models.Nef_PFDMgmt_PfdChangeNotification{
 		ApplicationId: appID,
 		RemovalFlag:   true,

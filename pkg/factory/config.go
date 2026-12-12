@@ -101,6 +101,7 @@ type Configuration struct {
 	NrfUri          string         `yaml:"nrfUri,omitempty" valid:"required"`
 	NrfCertPem      string         `yaml:"nrfCertPem,omitempty" valid:"optional"`
 	ServiceList     []Service      `yaml:"serviceList,omitempty" valid:"required"`
+	Mongodb         *Mongodb       `yaml:"mongodb" valid:"required"`
 	// NfHeartBeatTimer is the fallback heartbeat interval in seconds, from 1 to
 	// 3600 as the NRF accepts. The interval the NRF assigns always wins.
 	NfHeartBeatTimer int32 `yaml:"nfHeartBeatTimer,omitempty" valid:"optional,range(1|3600)"`
@@ -126,6 +127,12 @@ func (c *Configuration) validate() (bool, error) {
 
 	if sbi := c.Sbi; sbi != nil {
 		if result, err := sbi.validate(); err != nil {
+			return result, err
+		}
+	}
+
+	if mongodb := c.Mongodb; mongodb != nil {
+		if result, err := mongodb.validate(); err != nil {
 			return result, err
 		}
 	}
@@ -224,6 +231,23 @@ func (s *Sbi) validate() (bool, error) {
 type Service struct {
 	ServiceName string `yaml:"serviceName"`
 	SuppFeat    string `yaml:"suppFeat,omitempty"`
+}
+
+type Mongodb struct {
+	Name string `yaml:"name" valid:"required,type(string)"`
+	Url  string `yaml:"url" valid:"required"`
+}
+
+func (m *Mongodb) validate() (bool, error) {
+	pattern := `[-a-zA-Z0-9@:%._\+~#=]{1,256}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*)`
+	if result := govalidator.StringMatches(m.Url, pattern); !result {
+		err := fmt.Errorf("invalid Url: %s", m.Url)
+		return false, err
+	}
+	if _, err := govalidator.ValidateStruct(m); err != nil {
+		return false, appendInvalid(err)
+	}
+	return true, nil
 }
 
 type Tls struct {
@@ -535,6 +559,12 @@ func (c *Config) NrfCertPem() string {
 		return c.Configuration.NrfCertPem
 	}
 	return "" // havn't setup in config
+}
+
+func (c *Config) GetMongodb() *Mongodb {
+	c.RLock()
+	defer c.RUnlock()
+	return c.Configuration.Mongodb
 }
 
 func (c *Config) ServiceList() []Service {

@@ -17,6 +17,9 @@ configuration:
   # Use the AF's registered NF instance ID (the NRF access token subject). Unlisted IDs are denied.
   # afResourceOwners:
   #   example-af: 5f20bbda-8d50-409d-806d-5dcd59772aa9
+  mongodb: # the mongodb connected by this NEF, used to persist AF subscription state
+    name: free5gc # name of the mongodb
+    url: mongodb://localhost:27017 # a valid URL of the mongodb
   serviceList: # the SBI services provided by this NEF
     - serviceName: nnef-pfdmanagement  # Nnef_PFDManagement Service (also mounts /3gpp-pfd-management)
     - serviceName: nnef-oam            # OAM service

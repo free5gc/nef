@@ -38,6 +38,14 @@ type NefContext struct {
 	OAuth2Required  bool
 	afs             map[string]*AfData
 	mu              sync.RWMutex
+
+	// mongoStore/mongoReady hold this context's own connection to MongoDB for
+	// persisting AF subscription state (see persistence.go). Deliberately kept
+	// per-instance rather than package-global: tests construct many independent
+	// NefContexts in one process, and a global would let one test's mongodb
+	// config leak into another's.
+	mongoStore mongoStore
+	mongoReady bool
 }
 
 func NewContext(nef nef) (*NefContext, error) {
@@ -46,6 +54,8 @@ func NewContext(nef nef) (*NefContext, error) {
 		nfInstID: nef.Config().GetNfInstanceId(),
 	}
 	c.afs = make(map[string]*AfData)
+	c.InitMongoDB(nef.Config().GetMongodb())
+	c.LoadPersistedState()
 	logger.CtxLog.Infof("New nfInstID: [%s]", c.nfInstID)
 	return c, nil
 }
@@ -151,6 +161,20 @@ func (c *NefContext) DeleteAf(afID string) {
 	defer c.mu.Unlock()
 	delete(c.afs, afID)
 	logger.CtxLog.Infof("AF[%s] is deleted", afID)
+}
+
+// AllAfs returns a snapshot slice of every known AfData. Used at startup to walk
+// subscriptions LoadPersistedState reconstructed from MongoDB (e.g. re-arming
+// Monitoring Event cleanup timers, which needs Consumer()/AMF access this
+// package doesn't have).
+func (c *NefContext) AllAfs() []*AfData {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	afs := make([]*AfData, 0, len(c.afs))
+	for _, af := range c.afs {
+		afs = append(afs, af)
+	}
+	return afs
 }
 
 func (c *NefContext) NewCorreID() uint64 {
