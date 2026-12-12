@@ -44,13 +44,14 @@ func (p *Processor) GetMonitoringEventSubscriptions(
 	af.Mu.Lock()
 
 	now := time.Now().UTC()
-	var expiredAmfSubIDs []string
+	var expiredSubIDs, expiredAmfSubIDs []string
 	monSubs := make([]models.Nef_MonEvt_MonitoringEventSubscription, 0, len(af.MonSubs))
 	for id, sub := range af.MonSubs {
 		if sub.MonSub.MonitorExpireTime != nil && now.After(*sub.MonSub.MonitorExpireTime) {
 			if sub.CleanupTimer != nil {
 				sub.CleanupTimer.Stop()
 			}
+			expiredSubIDs = append(expiredSubIDs, id)
 			expiredAmfSubIDs = append(expiredAmfSubIDs, sub.AmfSubID)
 			delete(af.MonSubs, id)
 			sub.Log.Infoln("Monitoring subscription expired on GET; removed")
@@ -60,6 +61,9 @@ func (p *Processor) GetMonitoringEventSubscriptions(
 	}
 	af.Mu.Unlock()
 
+	for _, subID := range expiredSubIDs {
+		p.Context().DeleteMonSub(afID, subID)
+	}
 	for _, amfSubID := range expiredAmfSubIDs {
 		p.cleanupAmfSubscription(af.Log, amfSubID)
 	}
@@ -137,23 +141,9 @@ func (p *Processor) PostMonitoringEventSubscription(
 	monSubCtx.AmfSubID = amfSubID
 	af.MonSubs[monSubCtx.SubID] = monSubCtx
 	af.Log.Infoln("Monitoring event subscription is added")
-	if monSub.MonitorExpireTime != nil {
-		if d := time.Until(*monSub.MonitorExpireTime); d > 0 {
-			monSubCtx.CleanupTimer = time.AfterFunc(d, func() {
-				af.Mu.Lock()
-				if _, ok := af.MonSubs[monSubCtx.SubID]; !ok {
-					af.Mu.Unlock()
-					return // already removed by notification or DELETE
-				}
-				delete(af.MonSubs, monSubCtx.SubID)
-				subAmfID := monSubCtx.AmfSubID
-				af.Mu.Unlock()
-				monSubCtx.Log.Infoln("Monitoring subscription expired (timer); removed")
-				p.cleanupAmfSubscription(monSubCtx.Log, subAmfID)
-			})
-		}
-	}
+	p.armMonSubCleanupTimer(afID, af, monSubCtx)
 	af.Mu.Unlock()
+	p.Context().SaveMonSub(afID, monSubCtx)
 
 	monSub.Self = p.genMonitoringEventSubURI(afID, monSubCtx.SubID)
 	headers := map[string][]string{
@@ -201,6 +191,7 @@ func (p *Processor) GetIndividualMonitoringEventSubscription(
 		delete(af.MonSubs, subID)
 		expiredAmfSubID := monSubCtx.AmfSubID
 		af.Mu.Unlock()
+		p.Context().DeleteMonSub(afID, subID)
 		monSubCtx.Log.Infoln("Monitoring subscription expired on GET; removed")
 		p.cleanupAmfSubscription(monSubCtx.Log, expiredAmfSubID)
 		pd := openapi.ProblemDetailsDataNotFound("Subscription is not found")
@@ -265,6 +256,7 @@ func (p *Processor) DeleteIndividualMonitoringEventSubscription(
 	}
 	delete(af.MonSubs, subID)
 	af.Mu.Unlock()
+	p.Context().DeleteMonSub(afID, subID)
 	c.Status(http.StatusNoContent)
 }
 
@@ -292,6 +284,66 @@ func lockMonitoringSubscription(
 	}
 
 	return sub, true
+}
+
+// armMonSubCleanupTimer arms monSubCtx.CleanupTimer to fire at
+// MonSub.MonitorExpireTime, removing the subscription locally and on AMF when it
+// does. Must be called with af.Mu held. Used both when a subscription is first
+// created and when reloading persisted state after a restart (via
+// RearmMonitoringCleanupTimers), so the two paths can't drift out of sync.
+func (p *Processor) armMonSubCleanupTimer(
+	afID string, af *nef_context.AfData, monSubCtx *nef_context.AfMonitoringSubscription,
+) {
+	if monSubCtx.MonSub.MonitorExpireTime == nil {
+		return
+	}
+	d := time.Until(*monSubCtx.MonSub.MonitorExpireTime)
+	if d <= 0 {
+		return
+	}
+	monSubCtx.CleanupTimer = time.AfterFunc(d, func() {
+		af.Mu.Lock()
+		if _, ok := af.MonSubs[monSubCtx.SubID]; !ok {
+			af.Mu.Unlock()
+			return // already removed by notification or DELETE
+		}
+		delete(af.MonSubs, monSubCtx.SubID)
+		subAmfID := monSubCtx.AmfSubID
+		af.Mu.Unlock()
+		p.Context().DeleteMonSub(afID, monSubCtx.SubID)
+		monSubCtx.Log.Infoln("Monitoring subscription expired (timer); removed")
+		p.cleanupAmfSubscription(monSubCtx.Log, subAmfID)
+	})
+}
+
+// RearmMonitoringCleanupTimers re-establishes in-process cleanup timers for every
+// Monitoring Event subscription LoadPersistedState reconstructed from MongoDB at
+// startup (CleanupTimer itself is never persisted; see internal/context/persistence.go).
+// Must run after Consumer()/Processor() are both constructed, since an
+// already-expired subscription needs an AMF delete call that LoadPersistedState
+// (in internal/context, with no Consumer access) can't make itself. Called once
+// from pkg/service/init.go.
+func (p *Processor) RearmMonitoringCleanupTimers() {
+	for _, af := range p.Context().AllAfs() {
+		af.Mu.Lock()
+		var expired []*nef_context.AfMonitoringSubscription
+		for subID, monSubCtx := range af.MonSubs {
+			if monSubCtx.MonSub.MonitorExpireTime != nil &&
+				time.Now().UTC().After(*monSubCtx.MonSub.MonitorExpireTime) {
+				expired = append(expired, monSubCtx)
+				delete(af.MonSubs, subID)
+				continue
+			}
+			p.armMonSubCleanupTimer(af.AfID, af, monSubCtx)
+		}
+		af.Mu.Unlock()
+
+		for _, monSubCtx := range expired {
+			p.Context().DeleteMonSub(af.AfID, monSubCtx.SubID)
+			monSubCtx.Log.Infoln("Monitoring subscription expired while NEF was down; removed")
+			p.cleanupAmfSubscription(monSubCtx.Log, monSubCtx.AmfSubID)
+		}
+	}
 }
 
 func validateMonitoringEventData(

@@ -132,6 +132,7 @@ func (p *Processor) AmfEventNotification(
 		delete(af.MonSubs, monSub.SubID)
 		expiredAmfSubID := monSub.AmfSubID
 		af.Mu.Unlock()
+		p.Context().DeleteMonSub(af.AfID, monSub.SubID)
 		monSub.Log.Infoln("Monitoring subscription expired; removed")
 		p.cleanupAmfSubscription(monSub.Log, expiredAmfSubID)
 		c.Status(http.StatusNoContent)
@@ -140,7 +141,9 @@ func (p *Processor) AmfEventNotification(
 
 	// Decrement before forwarding; 0 means no per-report limit was set.
 	var exhaustedAmfSubID string
+	decremented := false
 	if monSub.RemainingReports > 0 {
+		decremented = true
 		monSub.RemainingReports--
 		if monSub.RemainingReports == 0 {
 			if monSub.CleanupTimer != nil {
@@ -154,6 +157,14 @@ func (p *Processor) AmfEventNotification(
 
 	notifDestination := monSubCopy.NotificationDestination
 	af.Mu.Unlock()
+
+	// Persist the decremented RemainingReports (or the deletion) so a restart can't
+	// resurrect a stale count and let the AF receive more reports than it asked for.
+	if exhaustedAmfSubID != "" {
+		p.Context().DeleteMonSub(af.AfID, monSub.SubID)
+	} else if decremented {
+		p.Context().SaveMonSub(af.AfID, monSub)
+	}
 
 	// Ensure the orphaned AMF subscription is deleted on all exit paths (success, token
 	// failure, or forward failure) — the local entry was already removed under af.Mu above.

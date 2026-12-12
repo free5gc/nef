@@ -130,6 +130,7 @@ func (p *Processor) PostTrafficInfluenceSubscription(
 	af.Mu.Lock()
 	af.Subs[afSub.SubID] = afSub
 	af.Mu.Unlock()
+	p.Context().SaveTiSub(afID, afSub)
 	af.Log.Infoln("Subscription is added")
 
 	headers := map[string][]string{
@@ -268,6 +269,7 @@ func (p *Processor) PutIndividualTrafficInfluenceSubscription(
 	afSub.TiSub = tiSub
 	afSub.AppSessID = updatedAppSessID
 	af.Mu.Unlock()
+	p.Context().SaveTiSub(afID, afSub)
 
 	c.JSON(http.StatusOK, afSub.TiSub)
 }
@@ -351,6 +353,7 @@ func (p *Processor) PatchIndividualTrafficInfluenceSubscription(
 	af.Mu.Lock()
 	afSub.PatchTiSubData(tiSubPatch)
 	af.Mu.Unlock()
+	p.Context().SaveTiSub(afID, afSub)
 	c.JSON(http.StatusOK, afSub.TiSub)
 }
 
@@ -421,6 +424,7 @@ func (p *Processor) DeleteIndividualTrafficInfluenceSubscription(
 	af.Mu.Lock()
 	delete(af.Subs, subID)
 	af.Mu.Unlock()
+	p.Context().DeleteTiSub(afID, subID)
 	c.Status(http.StatusNoContent)
 }
 
