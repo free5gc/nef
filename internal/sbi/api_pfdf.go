@@ -1,6 +1,7 @@
 package sbi
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/free5gc/nef/internal/logger"
@@ -63,6 +64,17 @@ func (s *Server) apiPostPFDSubscriptions(gc *gin.Context) {
 		gc.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
 		gc.JSON(http.StatusBadRequest, pd)
 		return
+	}
+
+	// The generated slice decodes both null and omission to nil. Preserve
+	// explicit null as an invalid empty filter, not an unfiltered request.
+	if pfdSubsc.ApplicationIds == nil {
+		var filter struct {
+			ApplicationIds json.RawMessage `json:"applicationIds"`
+		}
+		if err := json.Unmarshal(reqBody, &filter); err != nil || filter.ApplicationIds != nil {
+			pfdSubsc.ApplicationIds = []string{}
+		}
 	}
 
 	s.Processor().PostPFDSubscriptions(gc, &pfdSubsc)

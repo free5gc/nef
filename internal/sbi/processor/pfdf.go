@@ -91,6 +91,22 @@ func (p *Processor) PostPFDSubscriptions(c *gin.Context, pfdSubsc *models.Nef_PF
 		return
 	}
 
+	// TS 29.551 Table 5.6.2.3-1: applicationIds is optional but has
+	// cardinality 1..N when present. This PFDF only allows scoped subscriptions.
+	if len(pfdSubsc.ApplicationIds) == 0 {
+		var pd *models.ProblemDetails
+		if pfdSubsc.ApplicationIds == nil {
+			pd = openapi.ProblemDetailsForbidden("Unfiltered PFD subscriptions are not allowed; supply applicationIds", "")
+		} else {
+			pd = openapi.ProblemDetailsMalformedReqSyntax("applicationIds must be a non-empty array")
+			pd.Cause = "INVALID_MSG_FORMAT"
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(int(pd.Status), pd)
+		return
+	}
+
 	subID := p.Notifier().PfdChangeNotifier.AddPfdSub(pfdSubsc)
 	hdrs := make(map[string][]string)
 	addLocationheader(hdrs, p.genPfdSubscriptionURI(subID))
