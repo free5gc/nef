@@ -74,7 +74,6 @@ func (n *PfdChangeNotifier) AddPfdSub(pfdSub *models.Nef_PFDMgmt_PfdSubscription
 	n.numPfdSubID++
 	subID := strconv.FormatUint(n.numPfdSubID, 10)
 	n.subIdToURI[subID] = pfdSub.NotifyUri
-	// TODO: If pfdSub.ApplicationIds is empty, it may means monitoring all appIDs
 	for _, appID := range pfdSub.ApplicationIds {
 		if _, exist := n.appIdToSubIDs[appID]; !exist {
 			n.appIdToSubIDs[appID] = make(map[string]bool)
