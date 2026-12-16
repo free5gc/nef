@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/free5gc/openapi/models"
@@ -84,4 +85,53 @@ func TestSBIPfdTLSVerification(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+type pfdNotifyRequests chan string
+
+func (requests pfdNotifyRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Body.Close(); err != nil {
+		return nil, err
+	}
+	requests <- req.Method + " " + req.URL.String()
+	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+}
+
+func TestFlushNotificationsSkipsDeletedAndEmptyTargets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, err := NewPfdChangeNotifier(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests := make(pfdNotifyRequests, 3)
+		cfg := PFDMgmt.NewConfiguration()
+		cfg.SetHTTPClient(&http.Client{Transport: requests})
+		n.clientPfdManagement = PFDMgmt.NewAPIClient(cfg)
+
+		add := func(uri string) string {
+			return n.AddPfdSub(&models.Nef_PFDMgmt_PfdSubscription{
+				ApplicationIds: []string{"app"},
+				NotifyUri:      uri,
+			})
+		}
+		deleted := add("https://example.test/deleted")
+		add("")
+		add("https://example.test/active")
+		nc := n.NewPfdNotifyContext()
+		nc.AddNotification("app", &models.Nef_PFDMgmt_PfdChangeNotification{ApplicationId: "app"})
+
+		// Queue the change before unsubscribe, but resolve its destination after deletion.
+		if err := n.DeletePfdSub(deleted); err != nil {
+			t.Fatal(err)
+		}
+		nc.FlushNotifications()
+		synctest.Wait()
+
+		if got := len(requests); got != 1 {
+			t.Fatalf("got %d requests, want only the active subscription", got)
+		}
+		if got := <-requests; got != "POST https://example.test/active" {
+			t.Fatalf("unexpected notification: %q", got)
+		}
+	})
 }
