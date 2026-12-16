@@ -103,12 +103,12 @@ func (p *Processor) PostPFDManagementTransactions(
 	defer pfdNotifyContext.FlushNotifications()
 
 	for appID, pfdData := range pfdMng.PfdDatas {
-		afPfdTr.AddExtAppID(appID)
 		pfdDataForApp := convertPfdDataToPfdDataForApp(&pfdData)
 		if pfdReport := p.storePfdDataToUDR(appID, pfdDataForApp); pfdReport != nil {
 			delete(pfdMng.PfdDatas, appID)
 			addPfdReport(pfdMng, pfdReport)
 		} else {
+			afPfdTr.AddExtAppID(appID)
 			pfdData.Self = p.genPfdDataURI(scsAsID, afPfdTr.TransID, appID)
 			pfdMng.PfdDatas[appID] = pfdData
 			pfdNotifyContext.AddNotification(appID, &models.Nef_PFDMgmt_PfdChangeNotification{

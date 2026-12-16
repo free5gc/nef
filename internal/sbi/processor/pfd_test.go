@@ -416,6 +416,63 @@ func TestPostPFDManagementTransactions(t *testing.T) {
 	}
 }
 
+func TestPostPFDManagementTransactionsIndexesOnlyStoredApps(t *testing.T) {
+	openapi.InterceptInnerHttp2Client(t, false)
+	initNRFDiscUDRStub()
+	defer gock.Off()
+
+	const udr = "http://127.0.0.4:8000/nudr-dr/v1"
+	const afID = "af-pfd-partial-create"
+	gock.New(udr).Put("/application-data/pfds/app1$").
+		Reply(http.StatusCreated).JSON(pfdDataForApp1)
+	gock.New(udr).Put("/application-data/pfds/app2$").
+		Reply(http.StatusServiceUnavailable).
+		JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+
+	af := nefApp.Context().NewAf(afID)
+	nefApp.Context().AddAf(af)
+	defer nefApp.Context().DeleteAf(afID)
+
+	app1 := models.Nef_T8PFDMgmt_PfdData{
+		ExternalAppId: "app1",
+		Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1, "pfd2": pfd2},
+	}
+	app2 := models.Nef_T8PFDMgmt_PfdData{
+		ExternalAppId: "app2",
+		Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd3": pfd3},
+	}
+
+	httpRecorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(httpRecorder)
+	nefApp.Processor().PostPFDManagementTransactions(c, afID, &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app1": app1, "app2": app2},
+	})
+	require.Equal(t, http.StatusCreated, httpRecorder.Code)
+	app1.Self = nefApp.Processor().genPfdDataURI(afID, "1", "app1")
+	assertJSONBodyEqual(t, &models.Nef_T8PFDMgmt_PfdManagement{
+		Self:     nefApp.Processor().genPfdManagementURI(afID, "1"),
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app1": app1},
+		PfdReports: map[string]models.Nef_T8PFDMgmt_PfdReport{
+			string(models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION): {
+				ExternalAppIds: []string{"app2"},
+				FailureCode:    models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION,
+			},
+		},
+	}, httpRecorder.Body.Bytes())
+
+	gock.New(udr).Put("/application-data/pfds/app2$").
+		Reply(http.StatusCreated).JSON(pfdDataForApp2)
+	retryRecorder := httptest.NewRecorder()
+	retryContext, _ := gin.CreateTestContext(retryRecorder)
+	nefApp.Processor().PostPFDManagementTransactions(retryContext, afID, &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app2": app2},
+	})
+	require.Equal(t, http.StatusCreated, retryRecorder.Code, retryRecorder.Body.String())
+	require.Len(t, af.PfdTrans, 2)
+	require.Equal(t, []string{"app1"}, af.PfdTrans["1"].GetExtAppIDs())
+	require.Equal(t, []string{"app2"}, af.PfdTrans["2"].GetExtAppIDs())
+}
+
 func TestGetIndividualPFDManagementTransaction(t *testing.T) {
 	openapi.InterceptInnerHttp2Client(t, false)
 	initNRFDiscUDRStub()
