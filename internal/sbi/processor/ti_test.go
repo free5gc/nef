@@ -1055,6 +1055,37 @@ func TestTrafficInfluenceRejectsAFAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestTrafficInfluenceRejectsAddressPreservation(t *testing.T) {
+	processor := nefApp.Processor()
+	sub := tiSub1ForAf1
+	sub.AddrPreserInd = true
+	const afID = "af-unsupported-preservation"
+	require.Nil(t, nefApp.Context().GetAf(afID))
+	for _, tc := range []struct {
+		method string
+		call   func(*gin.Context)
+	}{
+		{http.MethodPost, func(c *gin.Context) { processor.PostTrafficInfluenceSubscription(c, afID, &sub) }},
+		{http.MethodPut, func(c *gin.Context) {
+			processor.PutIndividualTrafficInfluenceSubscription(c, afID, "1", &sub)
+		}},
+		{http.MethodPatch, func(c *gin.Context) {
+			processor.PatchIndividualTrafficInfluenceSubscription(c, afID, "1",
+				&models.Nef_TrafInfl_TrafficInfluSubPatch{AddrPreserInd: true})
+		}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			c, w := newGinContext(t)
+			tc.call(c)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			var problem models.ProblemDetails
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			require.Equal(t, "Address preservation is not supported", problem.Detail)
+			require.Nil(t, nefApp.Context().GetAf(afID))
+		})
+	}
+}
+
 func TestTrafficInfluenceAcknowledgementNegotiation(t *testing.T) {
 	openapi.InterceptInnerHttp2Client(t, false)
 	initUDRDrPutTiDataStub(http.StatusNoContent)
@@ -1082,7 +1113,7 @@ func TestTrafficInfluenceAcknowledgementNegotiation(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var updated models.Nef_TrafInfl_TrafficInfluSub
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
-	require.Equal(t, "1b", updated.SuppFeat)
+	require.Equal(t, "0", updated.SuppFeat)
 
 	c, w = newGinContext(t)
 	processor.PatchIndividualTrafficInfluenceSubscription(c, afID, subID,
@@ -1093,6 +1124,6 @@ func TestTrafficInfluenceAcknowledgementNegotiation(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var stored models.Nef_TrafInfl_TrafficInfluSub
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &stored))
-	require.Equal(t, "1b", stored.SuppFeat)
+	require.Equal(t, "0", stored.SuppFeat)
 	require.False(t, stored.AfAckInd)
 }
