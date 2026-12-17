@@ -286,14 +286,19 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 		})
 	}
 
+	oldAppIDs := afPfdTr.ExtAppIDs
 	afPfdTr.DeleteAllExtAppIDs()
 	for appID, pfdData := range pfdMng.PfdDatas {
-		afPfdTr.AddExtAppID(appID)
 		pfdDataForAppExt := convertPfdDataToPfdDataForAppExt(&pfdData)
 		if pfdReport := p.storePfdDataToUDR(appID, pfdDataForAppExt); pfdReport != nil {
+			// A failed replacement leaves the previously stored PFDs in UDR.
+			if _, existed := oldAppIDs[appID]; existed {
+				afPfdTr.AddExtAppID(appID)
+			}
 			delete(pfdMng.PfdDatas, appID)
 			addPfdReport(pfdMng, pfdReport)
 		} else {
+			afPfdTr.AddExtAppID(appID)
 			pfdData.Self = p.genPfdDataURI(scsAsID, afPfdTr.TransID, appID)
 			pfdMng.PfdDatas[appID] = pfdData
 			pfdNotifyContext.AddNotification(appID, &models.Nef_PFDMgmt_PfdChangeNotification{
@@ -857,6 +862,7 @@ func validatePfdData(pfdData *models.Nef_T8PFDMgmt_PfdData, isPatch bool) *model
 func addPfdReport(pfdMng *models.Nef_T8PFDMgmt_PfdManagement, newReport *models.Nef_T8PFDMgmt_PfdReport) {
 	if oldReport, ok := pfdMng.PfdReports[string(newReport.FailureCode)]; ok {
 		oldReport.ExternalAppIds = append(oldReport.ExternalAppIds, newReport.ExternalAppIds...)
+	pfdMng.PfdReports[string(newReport.FailureCode)] = oldReport
 	} else {
 		pfdMng.PfdReports[string(newReport.FailureCode)] = *newReport
 	}
