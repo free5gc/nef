@@ -165,6 +165,7 @@ func (p *Processor) DeletePFDManagementTransactions(c *gin.Context, scsAsID stri
 				c.JSON(int(pd.Status), pd)
 				return
 			}
+			afPfdTr.DeleteExtAppID(extAppID)
 			pfdNotifyContext.AddNotification(extAppID, &models.Nef_PFDMgmt_PfdChangeNotification{
 				ApplicationId: extAppID,
 				RemovalFlag:   true,
@@ -355,6 +356,7 @@ func (p *Processor) DeleteIndividualPFDManagementTransaction(
 			c.JSON(int(pd.Status), pd)
 			return
 		}
+		afPfdTr.DeleteExtAppID(extAppID)
 		pfdNotifyContext.AddNotification(extAppID, &models.Nef_PFDMgmt_PfdChangeNotification{
 			ApplicationId: extAppID,
 			RemovalFlag:   true,
