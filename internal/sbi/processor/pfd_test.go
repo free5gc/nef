@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1580,4 +1581,50 @@ func TestPutPFDTransactionPartialFailure(t *testing.T) {
 	report := mng.PfdReports[string(models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION)]
 	require.ElementsMatch(t, []string{"app2", "app3"}, report.ExternalAppIds)
 	require.ElementsMatch(t, []string{"app1", "app2"}, tr.GetExtAppIDs())
+}
+
+func TestPFDFailureResponse(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			openapi.InterceptInnerHttp2Client(t, false)
+			initNRFDiscUDRStub()
+			defer gock.Off()
+
+			const afID = "af-failed-write"
+			af := nefApp.Context().NewAf(afID)
+			nefApp.Context().AddAf(af)
+			defer nefApp.Context().DeleteAf(afID)
+			mng := &models.Nef_T8PFDMgmt_PfdManagement{
+				PfdDatas: make(map[string]models.Nef_T8PFDMgmt_PfdData),
+			}
+			for _, id := range []string{"app1", "app2"} {
+				mng.PfdDatas[id] = models.Nef_T8PFDMgmt_PfdData{
+					ExternalAppId: id,
+					Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1},
+				}
+				gock.New("http://127.0.0.4:8000/nudr-dr/v1").Put("/application-data/pfds/" + id + "$").
+					Reply(http.StatusServiceUnavailable).
+					JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			if method == http.MethodPut {
+				tr := af.NewPfdTrans()
+				af.PfdTrans[tr.TransID] = tr
+				tr.AddExtAppID("app1")
+				nefApp.Processor().PutIndividualPFDManagementTransaction(c, afID, tr.TransID, mng)
+				require.Equal(t, []string{"app1"}, tr.GetExtAppIDs())
+			} else {
+				nefApp.Processor().PostPFDManagementTransactions(c, afID, mng)
+				require.Empty(t, af.PfdTrans)
+			}
+			require.Equal(t, http.StatusInternalServerError, rec.Code)
+			var reports []models.Nef_T8PFDMgmt_PfdReport
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reports))
+			require.Len(t, reports, 1)
+			require.Equal(t, models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION, reports[0].FailureCode)
+			require.ElementsMatch(t, []string{"app1", "app2"}, reports[0].ExternalAppIds)
+		})
+	}
 }
