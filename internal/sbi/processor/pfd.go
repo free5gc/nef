@@ -862,7 +862,7 @@ func validatePfdData(pfdData *models.Nef_T8PFDMgmt_PfdData, isPatch bool) *model
 func addPfdReport(pfdMng *models.Nef_T8PFDMgmt_PfdManagement, newReport *models.Nef_T8PFDMgmt_PfdReport) {
 	if oldReport, ok := pfdMng.PfdReports[string(newReport.FailureCode)]; ok {
 		oldReport.ExternalAppIds = append(oldReport.ExternalAppIds, newReport.ExternalAppIds...)
-	pfdMng.PfdReports[string(newReport.FailureCode)] = oldReport
+		pfdMng.PfdReports[string(newReport.FailureCode)] = oldReport
 	} else {
 		pfdMng.PfdReports[string(newReport.FailureCode)] = *newReport
 	}
