@@ -1539,3 +1539,45 @@ func initUDRDrPutPfdDataStub(statusCode int) {
 		Reply(statusCode).
 		JSON(pfdDataForApp1)
 }
+
+func TestPutPFDTransactionPartialFailure(t *testing.T) {
+	openapi.InterceptInnerHttp2Client(t, false)
+	initNRFDiscUDRStub()
+	defer gock.Off()
+
+	const udr = "http://127.0.0.4:8000/nudr-dr/v1"
+	const afID = "af-pfd-partial-put"
+	af := nefApp.Context().NewAf(afID)
+	nefApp.Context().AddAf(af)
+	defer nefApp.Context().DeleteAf(afID)
+	tr := af.NewPfdTrans()
+	af.PfdTrans[tr.TransID] = tr
+	tr.AddExtAppID("app2")
+
+	mng := &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: make(map[string]models.Nef_T8PFDMgmt_PfdData),
+	}
+	for _, id := range []string{"app1", "app2", "app3"} {
+		mng.PfdDatas[id] = models.Nef_T8PFDMgmt_PfdData{
+			ExternalAppId: id,
+			Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1},
+		}
+		mock := gock.New(udr).Put("/application-data/pfds/" + id + "$")
+		if id == "app1" {
+			mock.Reply(http.StatusCreated).JSON(pfdDataForApp1)
+		} else {
+			mock.Reply(http.StatusServiceUnavailable).
+				JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	nefApp.Processor().PutIndividualPFDManagementTransaction(c, afID, tr.TransID, mng)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, mng.PfdDatas, 1)
+	require.Contains(t, mng.PfdDatas, "app1")
+	report := mng.PfdReports[string(models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION)]
+	require.ElementsMatch(t, []string{"app2", "app3"}, report.ExternalAppIds)
+	require.ElementsMatch(t, []string{"app1", "app2"}, tr.GetExtAppIDs())
+}
