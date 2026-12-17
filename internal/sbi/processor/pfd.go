@@ -71,7 +71,7 @@ func (p *Processor) PostPFDManagementTransactions(
 	if pd := validatePfdManagement(scsAsID, "-1", pfdMng, nefCtx); pd != nil {
 		if pd.Status == http.StatusInternalServerError {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-			c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+			writePfdFailure(c, pfdMng)
 			return
 		} else {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -121,7 +121,7 @@ func (p *Processor) PostPFDManagementTransactions(
 		// The PFDs for all applications were not created successfully.
 		// PfdReport is included with detailed information.
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, util.METRICS_APP_PFDS_CREATION_ERR_MSG)
-		c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+		writePfdFailure(c, pfdMng)
 		return
 	}
 
@@ -236,7 +236,7 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 	if pd := validatePfdManagement(scsAsID, transID, pfdMng, nefCtx); pd != nil {
 		if pd.Status == http.StatusInternalServerError {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-			c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+			writePfdFailure(c, pfdMng)
 			return
 		} else {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -312,7 +312,7 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 		// PfdReport is included with detailed information.
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, util.METRICS_APP_PFDS_CREATION_ERR_MSG)
 
-		c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+		writePfdFailure(c, pfdMng)
 		return
 	}
 
@@ -866,4 +866,13 @@ func addPfdReport(pfdMng *models.Nef_T8PFDMgmt_PfdManagement, newReport *models.
 	} else {
 		pfdMng.PfdReports[string(newReport.FailureCode)] = *newReport
 	}
+}
+
+// TS 29.122 specifies an array for total failure, unlike the map in a partial success.
+func writePfdFailure(c *gin.Context, mng *models.Nef_T8PFDMgmt_PfdManagement) {
+	reports := make([]models.Nef_T8PFDMgmt_PfdReport, 0, len(mng.PfdReports))
+	for _, report := range mng.PfdReports {
+		reports = append(reports, report)
+	}
+	c.JSON(http.StatusInternalServerError, reports)
 }
