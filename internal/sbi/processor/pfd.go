@@ -71,7 +71,7 @@ func (p *Processor) PostPFDManagementTransactions(
 	if pd := validatePfdManagement(scsAsID, "-1", pfdMng, nefCtx); pd != nil {
 		if pd.Status == http.StatusInternalServerError {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-			c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+			writePfdFailure(c, pfdMng)
 			return
 		} else {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -103,12 +103,12 @@ func (p *Processor) PostPFDManagementTransactions(
 	defer pfdNotifyContext.FlushNotifications()
 
 	for appID, pfdData := range pfdMng.PfdDatas {
-		afPfdTr.AddExtAppID(appID)
 		pfdDataForApp := convertPfdDataToPfdDataForApp(&pfdData)
 		if pfdReport := p.storePfdDataToUDR(appID, pfdDataForApp); pfdReport != nil {
 			delete(pfdMng.PfdDatas, appID)
 			addPfdReport(pfdMng, pfdReport)
 		} else {
+			afPfdTr.AddExtAppID(appID)
 			pfdData.Self = p.genPfdDataURI(scsAsID, afPfdTr.TransID, appID)
 			pfdMng.PfdDatas[appID] = pfdData
 			pfdNotifyContext.AddNotification(appID, &models.Nef_PFDMgmt_PfdChangeNotification{
@@ -121,7 +121,7 @@ func (p *Processor) PostPFDManagementTransactions(
 		// The PFDs for all applications were not created successfully.
 		// PfdReport is included with detailed information.
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, util.METRICS_APP_PFDS_CREATION_ERR_MSG)
-		c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+		writePfdFailure(c, pfdMng)
 		return
 	}
 
@@ -236,7 +236,7 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 	if pd := validatePfdManagement(scsAsID, transID, pfdMng, nefCtx); pd != nil {
 		if pd.Status == http.StatusInternalServerError {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
-			c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+			writePfdFailure(c, pfdMng)
 			return
 		} else {
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -286,14 +286,19 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 		})
 	}
 
+	oldAppIDs := afPfdTr.ExtAppIDs
 	afPfdTr.DeleteAllExtAppIDs()
 	for appID, pfdData := range pfdMng.PfdDatas {
-		afPfdTr.AddExtAppID(appID)
 		pfdDataForAppExt := convertPfdDataToPfdDataForAppExt(&pfdData)
 		if pfdReport := p.storePfdDataToUDR(appID, pfdDataForAppExt); pfdReport != nil {
+			// A failed replacement leaves the previously stored PFDs in UDR.
+			if _, existed := oldAppIDs[appID]; existed {
+				afPfdTr.AddExtAppID(appID)
+			}
 			delete(pfdMng.PfdDatas, appID)
 			addPfdReport(pfdMng, pfdReport)
 		} else {
+			afPfdTr.AddExtAppID(appID)
 			pfdData.Self = p.genPfdDataURI(scsAsID, afPfdTr.TransID, appID)
 			pfdMng.PfdDatas[appID] = pfdData
 			pfdNotifyContext.AddNotification(appID, &models.Nef_PFDMgmt_PfdChangeNotification{
@@ -307,7 +312,7 @@ func (p *Processor) PutIndividualPFDManagementTransaction(
 		// PfdReport is included with detailed information.
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, util.METRICS_APP_PFDS_CREATION_ERR_MSG)
 
-		c.JSON(http.StatusInternalServerError, &pfdMng.PfdReports)
+		writePfdFailure(c, pfdMng)
 		return
 	}
 
@@ -857,7 +862,17 @@ func validatePfdData(pfdData *models.Nef_T8PFDMgmt_PfdData, isPatch bool) *model
 func addPfdReport(pfdMng *models.Nef_T8PFDMgmt_PfdManagement, newReport *models.Nef_T8PFDMgmt_PfdReport) {
 	if oldReport, ok := pfdMng.PfdReports[string(newReport.FailureCode)]; ok {
 		oldReport.ExternalAppIds = append(oldReport.ExternalAppIds, newReport.ExternalAppIds...)
+		pfdMng.PfdReports[string(newReport.FailureCode)] = oldReport
 	} else {
 		pfdMng.PfdReports[string(newReport.FailureCode)] = *newReport
 	}
+}
+
+// TS 29.122 specifies an array for total failure, unlike the map in a partial success.
+func writePfdFailure(c *gin.Context, mng *models.Nef_T8PFDMgmt_PfdManagement) {
+	reports := make([]models.Nef_T8PFDMgmt_PfdReport, 0, len(mng.PfdReports))
+	for _, report := range mng.PfdReports {
+		reports = append(reports, report)
+	}
+	c.JSON(http.StatusInternalServerError, reports)
 }
