@@ -1,10 +1,13 @@
 package processor
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"testing"
+	"time"
 
 	nef_context "github.com/free5gc/nef/internal/context"
 	"github.com/free5gc/nef/internal/sbi/consumer"
@@ -300,6 +303,110 @@ func TestDeletePFDManagementTransactions(t *testing.T) {
 			require.Equal(t, tc.expectedResponse.Status, httpRecorder.Code)
 
 			assertJSONBodyEqual(t, tc.expectedResponse.Body, httpRecorder.Body.Bytes())
+		})
+	}
+}
+
+func TestPFDTransactionDeletePartialFailure(t *testing.T) {
+	for _, scope := range []string{"collection", "individual"} {
+		t.Run(scope, func(t *testing.T) {
+			openapi.InterceptInnerHttp2Client(t, false)
+			defer gock.Off()
+			initNRFDiscUDRStub()
+			nef, err := newTestApp(nefApp.Config(), "")
+			require.NoError(t, err)
+			af := nef.Context().NewAf("af1")
+			nef.Context().AddAf(af)
+			tr := af.NewPfdTrans()
+			af.PfdTrans[tr.TransID] = tr
+			ids := []string{"app1", "app2", "app3"}
+			for _, id := range ids {
+				tr.AddExtAppID(id)
+			}
+
+			notifications := make(chan []models.Nef_PFDMgmt_PfdChangeNotification, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var items []models.Nef_PFDMgmt_PfdChangeNotification
+				if err := json.NewDecoder(r.Body).Decode(&items); err != nil {
+					t.Errorf("decode notification: %v", err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+				select {
+				case notifications <- items:
+				default:
+					t.Error("unexpected extra notification")
+				}
+			}))
+			defer server.Close()
+			nef.Notifier().PfdChangeNotifier.AddPfdSub(&models.Nef_PFDMgmt_PfdSubscription{
+				ApplicationIds: ids, NotifyUri: server.URL, SupportedFeatures: "0",
+			})
+
+			// Fail by request order because Go map iteration order is unspecified.
+			var attempts []string
+			stubDelete := func(status int) {
+				response := gock.New("http://127.0.0.4:8000/nudr-dr/v1").
+					Delete("/application-data/pfds/.*").
+					AddMatcher(func(r *http.Request, _ *gock.Request) (bool, error) {
+						attempts = append(attempts, path.Base(r.URL.Path))
+						return true, nil
+					}).Reply(status)
+				if status != http.StatusNoContent {
+					response.JSON(&models.ProblemDetails{Status: int32(status), Cause: "SYSTEM_FAILURE"})
+				}
+			}
+			runDelete := func() *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				if scope == "collection" {
+					nef.Processor().DeletePFDManagementTransactions(c, af.AfID)
+				} else {
+					nef.Processor().DeleteIndividualPFDManagementTransaction(c, af.AfID, tr.TransID)
+				}
+				c.Writer.WriteHeaderNow()
+				return rec
+			}
+
+			checkNotification := func(appIDs ...string) {
+				t.Helper()
+				var want []models.Nef_PFDMgmt_PfdChangeNotification
+				for _, id := range appIDs {
+					want = append(want, models.Nef_PFDMgmt_PfdChangeNotification{ApplicationId: id, RemovalFlag: true})
+				}
+				select {
+				case items := <-notifications:
+					require.ElementsMatch(t, want, items)
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing removal notification")
+				}
+			}
+
+			stubDelete(http.StatusInternalServerError)
+			require.Equal(t, http.StatusInternalServerError, runDelete().Code)
+			require.Len(t, attempts, 1)
+			require.ElementsMatch(t, ids, tr.GetExtAppIDs())
+			attempts = nil
+
+			stubDelete(http.StatusNoContent)
+			stubDelete(http.StatusInternalServerError)
+			rec := runDelete()
+			require.Equal(t, http.StatusInternalServerError, rec.Code)
+			require.JSONEq(t, `{"status":500,"cause":"SYSTEM_FAILURE"}`, rec.Body.String())
+			require.Len(t, attempts, 2)
+			checkNotification(attempts[0])
+			require.Same(t, tr, af.PfdTrans[tr.TransID])
+			require.NotContains(t, tr.ExtAppIDs, attempts[0])
+			require.Contains(t, tr.ExtAppIDs, attempts[1])
+			require.ElementsMatch(t, ids, append(tr.GetExtAppIDs(), attempts[0]))
+
+			stubDelete(http.StatusNoContent)
+			stubDelete(http.StatusNoContent)
+			rec = runDelete()
+			require.Equal(t, http.StatusNoContent, rec.Code)
+			require.Empty(t, rec.Body.Bytes())
+			require.ElementsMatch(t, ids, append(attempts[2:], attempts[0]))
+			checkNotification(attempts[2:]...)
+			require.NotContains(t, af.PfdTrans, tr.TransID)
 		})
 	}
 }
