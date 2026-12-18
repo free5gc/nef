@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	nef_context "github.com/free5gc/nef/internal/context"
 	"github.com/free5gc/openapi"
@@ -294,6 +295,73 @@ func TestPostMonitoringEventSubscription(t *testing.T) {
 	nefCtx.ResetCorreID()
 }
 
+// Exercise the callback before the AMF create response reaches the processor.
+func TestPostMonitoringEventSubscription_EarlyNotification(t *testing.T) {
+	openapi.InterceptInnerHttp2Client(t, false)
+	const afID = "af-early"
+	ctx := nefApp.Context()
+	originalClient := afCallbackHTTPClient
+	t.Cleanup(func() {
+		afCallbackHTTPClient = originalClient
+		ctx.DeleteAf(afID)
+		ctx.ResetCorreID()
+	})
+
+	forwarded := 0
+	afCallbackHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		forwarded++
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Header: make(http.Header)}, nil
+	})}
+
+	initNRFDiscUDMSdmStub()
+	initUDMSdmGetSupiOrGpsiStub(http.StatusOK, "imsi-208930000000001")
+	initNRFDiscAMFStub() // create
+	initNRFDiscAMFStub() // cleanup after the early report
+	gock.New("http://127.0.0.18:8000/namf-evts/v1").
+		Post("/subscriptions").
+		Reply(http.StatusCreated).
+		Map(func(resp *http.Response) *http.Response {
+			af := ctx.GetAf(afID)
+			require.NotNil(t, af)
+			af.Mu.RLock()
+			sub := af.MonSubs["1"]
+			af.Mu.RUnlock()
+			require.NotNil(t, sub, "callback must be resolvable before AMF responds")
+
+			now := time.Now().UTC()
+			c, rec := newGinContext(t)
+			nefApp.Processor().AmfEventNotification(c, &models.Amf_EvtExpos_AmfEventNotification{
+				NotifyCorrelationId: sub.NotifCorreID,
+				ReportList: []models.Amf_EvtExpos_AmfEventReport{{
+					Type:      models.Amf_EvtExpos_AmfEventType_REACHABILITY_REPORT,
+					TimeStamp: &now,
+				}},
+			})
+			c.Writer.WriteHeaderNow()
+			require.Equal(t, http.StatusNoContent, rec.Code)
+			return resp
+		}).
+		JSON(models.Amf_EvtExpos_AmfCreatedEventSubscription{SubscriptionId: "amf-early"})
+	deleted := false
+	gock.New("http://127.0.0.18:8000/namf-evts/v1").
+		Delete("/subscriptions/amf-early").
+		Reply(http.StatusNoContent).
+		Map(func(resp *http.Response) *http.Response {
+			deleted = true
+			return resp
+		})
+
+	request := monSub1ForAf1
+	request.MaximumNumberOfReports = 1
+	c, rec := newGinContext(t)
+	nefApp.Processor().PostMonitoringEventSubscription(c, afID, &request)
+	c.Writer.WriteHeaderNow()
+	require.Equal(t, http.StatusCreated, rec.Code)
+	require.Equal(t, 1, forwarded)
+	require.Empty(t, ctx.GetAf(afID).MonSubs, "must not revive the exhausted subscription")
+	require.True(t, deleted, "clean up using the ID returned by AMF")
+}
+
 // TestPostMonitoringEventSubscription_AmfError verifies that an AMF-side failure is
 // surfaced to the AF as the ProblemDetails AMF returned, rather than a generic error.
 func TestPostMonitoringEventSubscription_AmfError(t *testing.T) {
@@ -310,6 +378,9 @@ func TestPostMonitoringEventSubscription_AmfError(t *testing.T) {
 
 	nefApp.Processor().PostMonitoringEventSubscription(c, "af1", &monSub)
 	require.Equal(t, http.StatusForbidden, httpRecorder.Code)
+	af := nefApp.Context().GetAf("af1")
+	require.NotNil(t, af)
+	require.Empty(t, af.MonSubs, "rejected subscription must be rolled back")
 
 	nefApp.Context().DeleteAf("af1")
 	nefApp.Context().ResetCorreID()
