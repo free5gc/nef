@@ -501,8 +501,8 @@ func TestAmfEventNotification_AfReturnsError(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, w.Code)
 }
 
-// TestAmfEventNotification_MaxReportsEnforced verifies that once MaximumNumberOfReports
-// is reached the subscription is removed and a second notification returns 404.
+// TestAmfEventNotification_MaxReportsEnforced verifies that the report limit spans batches
+// and the final batch is truncated before forwarding.
 func TestAmfEventNotification_MaxReportsEnforced(t *testing.T) {
 	openapi.InterceptInnerHttp2Client(t, false)
 	initNRFDiscAMFStub()
@@ -511,9 +511,11 @@ func TestAmfEventNotification_MaxReportsEnforced(t *testing.T) {
 	originalClient := afCallbackHTTPClient
 	t.Cleanup(func() { afCallbackHTTPClient = originalClient })
 
-	forwardCount := 0
+	var forwarded []models.Nef_MonEvt_MonitoringNotification
 	afCallbackHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		forwardCount++
+		var body models.Nef_MonEvt_MonitoringNotification
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+		forwarded = append(forwarded, body)
 		return &http.Response{
 			StatusCode: http.StatusNoContent,
 			Body:       io.NopCloser(strings.NewReader("")),
@@ -528,7 +530,7 @@ func TestAmfEventNotification_MaxReportsEnforced(t *testing.T) {
 	monSub := &models.Nef_MonEvt_MonitoringEventSubscription{
 		NotificationDestination: "http://af.example.com/notify",
 		MonitoringType:          models.Nef_MonEvt_MonitoringType_UE_REACHABILITY,
-		MaximumNumberOfReports:  1,
+		MaximumNumberOfReports:  3,
 	}
 	monSubCtx := af.NewMonSub(correID, monSub)
 	monSubCtx.AmfSubID = "amf-sub-maxreports"
@@ -540,7 +542,13 @@ func TestAmfEventNotification_MaxReportsEnforced(t *testing.T) {
 		nefCtx.ResetCorreID()
 	})
 
-	notif := &models.Amf_EvtExpos_AmfEventNotification{NotifyCorrelationId: monSubCtx.NotifCorreID}
+	notif := &models.Amf_EvtExpos_AmfEventNotification{
+		NotifyCorrelationId: monSubCtx.NotifCorreID,
+		ReportList: []models.Amf_EvtExpos_AmfEventReport{
+			{Type: models.Amf_EvtExpos_AmfEventType_REACHABILITY_REPORT},
+			{Type: models.Amf_EvtExpos_AmfEventType_REACHABILITY_REPORT},
+		},
+	}
 
 	c1, w1 := newGinContext(t)
 	nefApp.Processor().AmfEventNotification(c1, notif)
@@ -550,9 +558,16 @@ func TestAmfEventNotification_MaxReportsEnforced(t *testing.T) {
 	c2, w2 := newGinContext(t)
 	nefApp.Processor().AmfEventNotification(c2, notif)
 	c2.Writer.WriteHeaderNow()
-	require.Equal(t, http.StatusNotFound, w2.Code)
+	require.Equal(t, http.StatusNoContent, w2.Code)
 
-	require.Equal(t, 1, forwardCount, "AF must receive exactly one notification")
+	c3, w3 := newGinContext(t)
+	nefApp.Processor().AmfEventNotification(c3, notif)
+	c3.Writer.WriteHeaderNow()
+	require.Equal(t, http.StatusNotFound, w3.Code)
+
+	require.Len(t, forwarded, 2)
+	require.Len(t, forwarded[0].MonitoringEventReports, 2)
+	require.Len(t, forwarded[1].MonitoringEventReports, 1)
 }
 
 // TestAmfEventNotification_ExpiredSubscription verifies that a notification arriving after
