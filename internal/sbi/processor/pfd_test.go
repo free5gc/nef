@@ -913,6 +913,41 @@ func TestPutIndividualApplicationPFDManagement(t *testing.T) {
 	}
 }
 
+func TestPutIndividualApplicationPFDManagementMismatchedID(t *testing.T) {
+	for _, bodyID := range []string{"app2", "App1"} {
+		t.Run(bodyID, func(t *testing.T) {
+			openapi.InterceptInnerHttp2Client(t, false)
+			defer gock.Off()
+			initNRFDiscUDRStub()
+			put := gock.New("http://127.0.0.4:8000/nudr-dr/v1").Put("/application-data/pfds/.*")
+			put.Reply(http.StatusOK).JSON(pfdDataForApp1)
+
+			af := nefApp.Context().NewAf("af1")
+			tr := af.NewPfdTrans()
+			af.PfdTrans[tr.TransID] = tr
+			tr.AddExtAppID("app1")
+			tr.AddExtAppID(bodyID)
+			nefApp.Context().AddAf(af)
+			defer nefApp.Context().DeleteAf("af1")
+
+			data := &models.Nef_T8PFDMgmt_PfdData{
+				ExternalAppId: bodyID,
+				Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1},
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			nefApp.Processor().PutIndividualApplicationPFDManagement(c, "af1", tr.TransID, "app1", data)
+
+			require.False(t, put.Mock.Done(), "unexpected UDR PUT")
+			require.ElementsMatch(t, []string{"app1", bodyID}, tr.GetExtAppIDs())
+			require.Empty(t, data.Self)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+			assertJSONBodyEqual(t, openapi.ProblemDetailsMalformedReqSyntax("externalAppId must match appId"), w.Body.Bytes())
+		})
+	}
+}
+
 func TestPatchIndividualApplicationPFDManagement(t *testing.T) {
 	openapi.InterceptInnerHttp2Client(t, false)
 	initNRFDiscUDRStub()

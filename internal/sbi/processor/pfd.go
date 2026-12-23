@@ -531,6 +531,13 @@ func (p *Processor) PutIndividualApplicationPFDManagement(
 		c.JSON(int(pd.Status), pd)
 		return
 	}
+	if pfdData.ExternalAppId != appID {
+		pd := openapi.ProblemDetailsMalformedReqSyntax("externalAppId must match appId")
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(int(pd.Status), pd)
+		return
+	}
 
 	pfdNotifyContext := p.Notifier().PfdChangeNotifier.NewPfdNotifyContext()
 	defer pfdNotifyContext.FlushNotifications()
