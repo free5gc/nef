@@ -126,6 +126,9 @@ func (p *Processor) PostTrafficInfluenceSubscription(
 		return
 	}
 
+	if tiSub.SuppFeat != "" {
+		tiSub.SuppFeat = "0"
+	}
 	tiSub.Self = p.genTrafficInfluSubURI(afID, afSub.SubID)
 	af.Mu.Lock()
 	af.Subs[afSub.SubID] = afSub
@@ -265,6 +268,9 @@ func (p *Processor) PutIndividualTrafficInfluenceSubscription(
 	}
 
 	af.Mu.Lock()
+	if tiSub.SuppFeat != "" {
+		tiSub.SuppFeat = "0"
+	}
 	afSub.TiSub = tiSub
 	afSub.AppSessID = updatedAppSessID
 	af.Mu.Unlock()
@@ -283,6 +289,13 @@ func (p *Processor) PatchIndividualTrafficInfluenceSubscription(
 	tiSubPatch *models.Nef_TrafInfl_TrafficInfluSubPatch,
 ) {
 	logger.TrafInfluLog.Infof("PatchIndividualTrafficInfluenceSubscription - afID[%s], subID[%s]", afID, subID)
+
+	if tiSubPatch.AfAckInd || tiSubPatch.AddrPreserInd {
+		pd := unsupportedURLLCProblem(tiSubPatch.AfAckInd)
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
+		c.JSON(int(pd.Status), pd)
+		return
+	}
 
 	af := p.Context().GetAf(afID)
 	if af == nil {
@@ -450,9 +463,27 @@ func lockTrafficInfluenceSubscription(
 	return sub, true
 }
 
+const afAcknowledgementUnsupported = "AF acknowledgement is not supported"
+
+func unsupportedURLLCProblem(ack bool) *models.ProblemDetails {
+	detail := "Address preservation is not supported"
+	if ack {
+		detail = afAcknowledgementUnsupported
+	}
+	return &models.ProblemDetails{
+		Status: http.StatusBadRequest,
+		Title:  "Unsupported subscription feature",
+		Detail: detail,
+	}
+}
+
 func validateTrafficInfluenceData(
 	tiSub *models.Nef_TrafInfl_TrafficInfluSub,
 ) *models.ProblemDetails {
+	if tiSub.AfAckInd || tiSub.AddrPreserInd {
+		return unsupportedURLLCProblem(tiSub.AfAckInd)
+	}
+
 	if tiSub.NotificationDestination == "" {
 		pd := openapi.ProblemDetailsMalformedReqSyntax("Missing notificationDestination")
 		return pd
@@ -578,7 +609,6 @@ func (p *Processor) convertTrafficInfluSubToTrafficInfluData(
 		// ValidStartTime: ,
 		// ValidEndTime: ,
 		TempValidities:    tiSub.TempValidities,
-		AfAckInd:          tiSub.AfAckInd,
 		AddrPreserInd:     tiSub.AddrPreserInd,
 		SupportedFeatures: tiSub.SuppFeat,
 	}
