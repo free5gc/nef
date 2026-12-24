@@ -14,6 +14,7 @@ import (
 	nef_util "github.com/free5gc/nef/internal/util"
 	"github.com/free5gc/nef/pkg/app"
 	"github.com/free5gc/nef/pkg/factory"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/httpwrapper"
 	logger_util "github.com/free5gc/util/logger"
@@ -117,6 +118,8 @@ func NewServer(nef nef, tlsKeyLogPath string) (*Server, error) {
 		logger.InitLog.Errorf("Initialize HTTP server failed: %+v", err)
 		return nil, err
 	}
+
+	openapi.ConfigureOAuthServerTLS(s.httpServer)
 
 	return s, nil
 }
