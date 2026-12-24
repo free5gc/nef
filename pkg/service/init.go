@@ -74,6 +74,7 @@ func NewApp(
 	if nef.proc, err = processor.NewProcessor(nef); err != nil {
 		return nil, err
 	}
+	nef.proc.RearmMonitoringCleanupTimers()
 	if nef.sbiServer, err = sbi.NewServer(nef, tlsKeyLogPath); err != nil {
 		return nil, err
 	}
