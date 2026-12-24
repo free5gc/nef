@@ -13,6 +13,7 @@ type AfMonitoringSubscription struct {
 	MonSub       *models.Nef_MonEvt_MonitoringEventSubscription
 	AmfSubID     string // AMF-side (Namf_EventExposure) subscription resource ID, needed to delete it
 	NotifCorreID string
+	Pending      bool // Awaiting AMF creation, protected by AfData.Mu.
 	// RemainingReports tracks how many more notifications may be forwarded to the AF.
 	// 0 means no per-report limit (only MonitorExpireTime governs lifetime).
 	// Protected by the parent AfData.Mu.
