@@ -146,9 +146,13 @@ func (p *Processor) AmfEventNotification(
 	}
 
 	// Decrement before forwarding; 0 means no per-report limit was set.
+	allowed := notif.ReportList
 	var exhaustedAmfSubID string
 	if monSub.RemainingReports > 0 {
-		monSub.RemainingReports--
+		if len(allowed) > int(monSub.RemainingReports) {
+			allowed = allowed[:monSub.RemainingReports]
+		}
+		monSub.RemainingReports -= int32(len(allowed))
 		if monSub.RemainingReports == 0 {
 			if monSub.CleanupTimer != nil {
 				monSub.CleanupTimer.Stop()
@@ -177,8 +181,8 @@ func (p *Processor) AmfEventNotification(
 		return
 	}
 
-	reports := make([]models.Nef_MonEvt_MonitoringEventReport, 0, len(notif.ReportList))
-	for _, r := range notif.ReportList {
+	reports := make([]models.Nef_MonEvt_MonitoringEventReport, 0, len(allowed))
+	for _, r := range allowed {
 		reports = append(reports, models.Nef_MonEvt_MonitoringEventReport{
 			ExternalId:     monSubCopy.ExternalId,
 			Msisdn:         monSubCopy.Msisdn,
