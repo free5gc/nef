@@ -110,10 +110,11 @@ func (n *PfdChangeNotifier) getSubIDs(appID string) []string {
 	return subIDs
 }
 
-func (n *PfdChangeNotifier) getSubURI(subID string) string {
+func (n *PfdChangeNotifier) getSubURI(subID string) (string, bool) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	return n.subIdToURI[subID]
+	uri, ok := n.subIdToURI[subID]
+	return uri, ok
 }
 
 func (n *PfdChangeNotifier) NewPfdNotifyContext() *PfdNotifyContext {
@@ -158,7 +159,11 @@ func (n *PfdChangeNotifier) sendPFDChangeNotification(
 		}
 	}()
 
-	uri := n.getSubURI(subID)
+	// A subscription may have been removed since the change was queued.
+	uri, ok := n.getSubURI(subID)
+	if !ok || uri == "" {
+		return
+	}
 	_, err := n.clientPfdManagement.PFDSubscriptionsApi.NnefPFDmanagementNotify(context.TODO(), uri, notifyReq)
 	if err != nil {
 		logger.PFDManageLog.Errorf("PFD notification delivery failed, subID[%s] notifyUri[%s], err[%+v]", subID, uri, err)
