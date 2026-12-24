@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -414,6 +415,63 @@ func TestPostPFDManagementTransactions(t *testing.T) {
 			assertJSONBodyEqual(t, tc.expectedResponse.Body, httpRecorder.Body.Bytes())
 		})
 	}
+}
+
+func TestPostPFDManagementTransactionsIndexesOnlyStoredApps(t *testing.T) {
+	openapi.InterceptInnerHttp2Client(t, false)
+	initNRFDiscUDRStub()
+	defer gock.Off()
+
+	const udr = "http://127.0.0.4:8000/nudr-dr/v1"
+	const afID = "af-pfd-partial-create"
+	gock.New(udr).Put("/application-data/pfds/app1$").
+		Reply(http.StatusCreated).JSON(pfdDataForApp1)
+	gock.New(udr).Put("/application-data/pfds/app2$").
+		Reply(http.StatusServiceUnavailable).
+		JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+
+	af := nefApp.Context().NewAf(afID)
+	nefApp.Context().AddAf(af)
+	defer nefApp.Context().DeleteAf(afID)
+
+	app1 := models.Nef_T8PFDMgmt_PfdData{
+		ExternalAppId: "app1",
+		Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1, "pfd2": pfd2},
+	}
+	app2 := models.Nef_T8PFDMgmt_PfdData{
+		ExternalAppId: "app2",
+		Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd3": pfd3},
+	}
+
+	httpRecorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(httpRecorder)
+	nefApp.Processor().PostPFDManagementTransactions(c, afID, &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app1": app1, "app2": app2},
+	})
+	require.Equal(t, http.StatusCreated, httpRecorder.Code)
+	app1.Self = nefApp.Processor().genPfdDataURI(afID, "1", "app1")
+	assertJSONBodyEqual(t, &models.Nef_T8PFDMgmt_PfdManagement{
+		Self:     nefApp.Processor().genPfdManagementURI(afID, "1"),
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app1": app1},
+		PfdReports: map[string]models.Nef_T8PFDMgmt_PfdReport{
+			string(models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION): {
+				ExternalAppIds: []string{"app2"},
+				FailureCode:    models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION,
+			},
+		},
+	}, httpRecorder.Body.Bytes())
+
+	gock.New(udr).Put("/application-data/pfds/app2$").
+		Reply(http.StatusCreated).JSON(pfdDataForApp2)
+	retryRecorder := httptest.NewRecorder()
+	retryContext, _ := gin.CreateTestContext(retryRecorder)
+	nefApp.Processor().PostPFDManagementTransactions(retryContext, afID, &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: map[string]models.Nef_T8PFDMgmt_PfdData{"app2": app2},
+	})
+	require.Equal(t, http.StatusCreated, retryRecorder.Code, retryRecorder.Body.String())
+	require.Len(t, af.PfdTrans, 2)
+	require.Equal(t, []string{"app1"}, af.PfdTrans["1"].GetExtAppIDs())
+	require.Equal(t, []string{"app2"}, af.PfdTrans["2"].GetExtAppIDs())
 }
 
 func TestGetIndividualPFDManagementTransaction(t *testing.T) {
@@ -1479,4 +1537,92 @@ func initUDRDrPutPfdDataStub(statusCode int) {
 		Persist().
 		Reply(statusCode).
 		JSON(pfdDataForApp1)
+}
+
+func TestPutPFDTransactionPartialFailure(t *testing.T) {
+	openapi.InterceptInnerHttp2Client(t, false)
+	initNRFDiscUDRStub()
+	defer gock.Off()
+
+	const udr = "http://127.0.0.4:8000/nudr-dr/v1"
+	const afID = "af-pfd-partial-put"
+	af := nefApp.Context().NewAf(afID)
+	nefApp.Context().AddAf(af)
+	defer nefApp.Context().DeleteAf(afID)
+	tr := af.NewPfdTrans()
+	af.PfdTrans[tr.TransID] = tr
+	tr.AddExtAppID("app2")
+
+	mng := &models.Nef_T8PFDMgmt_PfdManagement{
+		PfdDatas: make(map[string]models.Nef_T8PFDMgmt_PfdData),
+	}
+	for _, id := range []string{"app1", "app2", "app3"} {
+		mng.PfdDatas[id] = models.Nef_T8PFDMgmt_PfdData{
+			ExternalAppId: id,
+			Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1},
+		}
+		mock := gock.New(udr).Put("/application-data/pfds/" + id + "$")
+		if id == "app1" {
+			mock.Reply(http.StatusCreated).JSON(pfdDataForApp1)
+		} else {
+			mock.Reply(http.StatusServiceUnavailable).
+				JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	nefApp.Processor().PutIndividualPFDManagementTransaction(c, afID, tr.TransID, mng)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, mng.PfdDatas, 1)
+	require.Contains(t, mng.PfdDatas, "app1")
+	report := mng.PfdReports[string(models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION)]
+	require.ElementsMatch(t, []string{"app2", "app3"}, report.ExternalAppIds)
+	require.ElementsMatch(t, []string{"app1", "app2"}, tr.GetExtAppIDs())
+}
+
+func TestPFDFailureResponse(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			openapi.InterceptInnerHttp2Client(t, false)
+			initNRFDiscUDRStub()
+			defer gock.Off()
+
+			const afID = "af-failed-write"
+			af := nefApp.Context().NewAf(afID)
+			nefApp.Context().AddAf(af)
+			defer nefApp.Context().DeleteAf(afID)
+			mng := &models.Nef_T8PFDMgmt_PfdManagement{
+				PfdDatas: make(map[string]models.Nef_T8PFDMgmt_PfdData),
+			}
+			for _, id := range []string{"app1", "app2"} {
+				mng.PfdDatas[id] = models.Nef_T8PFDMgmt_PfdData{
+					ExternalAppId: id,
+					Pfds:          map[string]models.Nef_T8PFDMgmt_Pfd{"pfd1": pfd1},
+				}
+				gock.New("http://127.0.0.4:8000/nudr-dr/v1").Put("/application-data/pfds/" + id + "$").
+					Reply(http.StatusServiceUnavailable).
+					JSON(models.ProblemDetails{Status: http.StatusServiceUnavailable})
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			if method == http.MethodPut {
+				tr := af.NewPfdTrans()
+				af.PfdTrans[tr.TransID] = tr
+				tr.AddExtAppID("app1")
+				nefApp.Processor().PutIndividualPFDManagementTransaction(c, afID, tr.TransID, mng)
+				require.Equal(t, []string{"app1"}, tr.GetExtAppIDs())
+			} else {
+				nefApp.Processor().PostPFDManagementTransactions(c, afID, mng)
+				require.Empty(t, af.PfdTrans)
+			}
+			require.Equal(t, http.StatusInternalServerError, rec.Code)
+			var reports []models.Nef_T8PFDMgmt_PfdReport
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reports))
+			require.Len(t, reports, 1)
+			require.Equal(t, models.Nef_T8PFDMgmt_FailureCode_MALFUNCTION, reports[0].FailureCode)
+			require.ElementsMatch(t, []string{"app1", "app2"}, reports[0].ExternalAppIds)
+		})
+	}
 }
