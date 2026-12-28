@@ -81,7 +81,7 @@ func (p *Processor) PostTrafficInfluenceSubscription(
 	if len(tiSub.Gpsi) > 0 || len(tiSub.Ipv4Addr) > 0 || len(tiSub.Ipv6Addr) > 0 {
 		// Single UE, sent to PCF
 		asc := p.convertTrafficInfluSubToAppSessionContext(tiSub, afSub.NotifCorreID)
-		appSessId, pd, err := p.Consumer().PostAppSessions(asc)
+		pcfUri, appSessId, pd, err := p.Consumer().PostAppSessions(asc)
 		switch {
 		case pd != nil:
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -96,7 +96,7 @@ func (p *Processor) PostTrafficInfluenceSubscription(
 			c.JSON(int(problemDetails.Status), problemDetails)
 			return
 		default:
-			afSub.AppSessID = appSessId
+			afSub.PcfPaUri, afSub.AppSessID = pcfUri, appSessId
 		}
 	} else if len(tiSub.ExternalGroupId) > 0 || tiSub.AnyUeInd {
 		// Group or any UE, sent to UDR
@@ -219,12 +219,12 @@ func (p *Processor) PutIndividualTrafficInfluenceSubscription(
 	appSessID := afSub.AppSessID
 	influID := afSub.InfluID
 	notifCorreID := afSub.NotifCorreID
+	updatedPcfUri, updatedAppSessID := afSub.PcfPaUri, afSub.AppSessID
 	af.Mu.RUnlock()
 
-	updatedAppSessID := appSessID
 	if appSessID != "" {
 		asc := p.convertTrafficInfluSubToAppSessionContext(tiSub, notifCorreID)
-		appSessId, pd, err := p.Consumer().PostAppSessions(asc)
+		pcfUri, appSessId, pd, err := p.Consumer().PostAppSessions(asc)
 
 		switch {
 		case pd != nil:
@@ -240,7 +240,7 @@ func (p *Processor) PutIndividualTrafficInfluenceSubscription(
 			c.JSON(int(problemDetails.Status), problemDetails)
 			return
 		default:
-			updatedAppSessID = appSessId
+			updatedPcfUri, updatedAppSessID = pcfUri, appSessId
 		}
 	} else if influID != "" {
 		tiData := p.convertTrafficInfluSubToTrafficInfluData(tiSub, notifCorreID)
@@ -272,7 +272,7 @@ func (p *Processor) PutIndividualTrafficInfluenceSubscription(
 		tiSub.SuppFeat = "0"
 	}
 	afSub.TiSub = tiSub
-	afSub.AppSessID = updatedAppSessID
+	afSub.PcfPaUri, afSub.AppSessID = updatedPcfUri, updatedAppSessID
 	af.Mu.Unlock()
 
 	c.JSON(http.StatusOK, afSub.TiSub)
@@ -315,14 +315,14 @@ func (p *Processor) PatchIndividualTrafficInfluenceSubscription(
 	defer afSub.OpMu.Unlock()
 
 	af.Mu.RLock()
-	appSessID := afSub.AppSessID
+	pcfUri, appSessID := afSub.PcfPaUri, afSub.AppSessID
 	influID := afSub.InfluID
 	af.Mu.RUnlock()
 
 	if appSessID != "" {
 		ascUpdateData := p.convertTrafficInfluSubPatchToAppSessionContextUpdateData(tiSubPatch)
 
-		_, pd, err := p.Consumer().PatchAppSession(appSessID, ascUpdateData)
+		_, pd, err := p.Consumer().PatchAppSession(pcfUri, appSessID, ascUpdateData)
 		switch {
 		case pd != nil:
 			c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -395,12 +395,12 @@ func (p *Processor) DeleteIndividualTrafficInfluenceSubscription(
 	defer sub.OpMu.Unlock()
 
 	af.Mu.RLock()
-	appSessID := sub.AppSessID
+	pcfUri, appSessID := sub.PcfPaUri, sub.AppSessID
 	influID := sub.InfluID
 	af.Mu.RUnlock()
 
 	if appSessID != "" {
-		_, pd, err := p.Consumer().DeleteAppSession(appSessID)
+		_, pd, err := p.Consumer().DeleteAppSession(pcfUri, appSessID)
 		switch {
 		case err != nil:
 			problemDetails := &models.ProblemDetails{

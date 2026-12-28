@@ -65,6 +65,36 @@ func (s *npcfService) getPcfPolicyAuthUri() (string, error) {
 	return uri, nil
 }
 
+// getServingPcfPolicyAuthUri returns the API root of the PCF that serves the PDU session with the UE
+// address in req (3GPP TS 29.513 clause 5.5.3.2). If it is not known, it is the PCF for all requests.
+func (s *npcfService) getServingPcfPolicyAuthUri(req *models.Pcf_PolAuth_AppSessionContextReqData) (string, error) {
+	pcfId, err := s.consumer.getServingPcfId(req)
+	if err != nil {
+		logger.ConsumerLog.Errorf("The BSF cannot tell the PCF of UE address [%s%s]: %v", req.UeIpv4, req.UeIpv6, err)
+		return "", err
+	}
+	if pcfId != "" {
+		_, uri, errSearch := s.consumer.SearchNFInstances(
+			s.consumer.Config().NrfUri(),
+			models.Nrf_NFMgmt_ServiceName_NPCF_POLICYAUTHORIZATION,
+			models.Nrf_NFMgmt_NFType_PCF,
+			models.Nrf_NFMgmt_NFType_NEF,
+			&NFDisc.SearchNFInstancesRequest{
+				TargetNfInstanceId: &pcfId,
+				ServiceNames: []models.Nrf_NFMgmt_ServiceName{
+					models.Nrf_NFMgmt_ServiceName_NPCF_POLICYAUTHORIZATION,
+				},
+			},
+		)
+		if errSearch == nil {
+			return uri, nil
+		}
+		// The PCF may have restarted with a new instance ID.
+		logger.ConsumerLog.Warnf("Cannot find PCF [%s] of UE address [%s%s]: %v", pcfId, req.UeIpv4, req.UeIpv6, errSearch)
+	}
+	return s.getPcfPolicyAuthUri()
+}
+
 // GetAppSession Reads an existing Individual Application Session Context resource.
 // 3GPP TS 29.514 release 17 version 17.6.0
 // Resource structure: 5.3.1
@@ -120,27 +150,28 @@ func (s *npcfService) GetAppSession(appSessionId string) (
 }
 
 // PostAppSessions Creates a models.Pcf_PolAuth_AppSessionContext in the NPCF_policyAuthorization service.
+// It returns the API root of the PCF and the ID of the application session at that PCF.
 // 3GPP TS 29.514 release 17 version 17.6.0
 // Resource structure: 5.3.1
 // Request/Response: 5.3.2.3.1
 func (s *npcfService) PostAppSessions(
 	asc *models.Pcf_PolAuth_AppSessionContext,
-) (string, *models.ProblemDetails, error) {
-	uri, err := s.getPcfPolicyAuthUri()
+) (uri, appSessionId string, problemDetails *models.ProblemDetails, err error) {
+	uri, err = s.getServingPcfPolicyAuthUri(asc.AscReqData)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
 	client := s.getPolicyAuthClient(uri)
 
 	if client == nil {
-		return "", nil, openapi.ReportError("could not initialize the PolicyAuthorization client")
+		return "", "", nil, openapi.ReportError("could not initialize the PolicyAuthorization client")
 	}
 
 	ctx, _, err := s.consumer.Context().GetTokenCtx(
 		models.Nrf_NFMgmt_ServiceName_NPCF_POLICYAUTHORIZATION, models.Nrf_NFMgmt_NFType_PCF)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
 	appSessionsRequest := PolAuth.PostAppSessionsRequest{
@@ -156,26 +187,24 @@ func (s *npcfService) PostAppSessions(
 		case openapi.GenericOpenAPIError:
 			switch errorModel := apiErr.Model().(type) {
 			case PolAuth.PostAppSessionsError:
-				return "", errorModel.ProblemDetails, nil
+				return "", "", errorModel.ProblemDetails, nil
 			case error:
-				return "", openapi.ProblemDetailsSystemFailure(errorModel.Error()), nil
+				return "", "", openapi.ProblemDetailsSystemFailure(errorModel.Error()), nil
 			default:
-				return "", nil, openapi.ReportError("openapi error")
+				return "", "", nil, openapi.ReportError("openapi error")
 			}
 		case error:
-			return "", openapi.ProblemDetailsSystemFailure(apiErr.Error()), nil
+			return "", "", openapi.ProblemDetailsSystemFailure(apiErr.Error()), nil
 		default:
-			return "", nil, openapi.ReportError("server no response")
+			return "", "", nil, openapi.ReportError("server no response")
 		}
 	}
 
-	var sessId string
-
 	if postAppSessionsRsp != nil {
-		sessId = getAppSessIDFromRspLocationHeader(postAppSessionsRsp.Location)
+		appSessionId = getAppSessIDFromRspLocationHeader(postAppSessionsRsp.Location)
 	}
 
-	return sessId, nil, nil
+	return uri, appSessionId, nil, nil
 }
 
 func (s *npcfService) PutAppSession(
@@ -238,18 +267,13 @@ func (s *npcfService) PutAppSession(
 	return rspCode, rspBody, appSessionId
 }
 
-// PatchAppSession Updates a models.Pcf_PolAuth_AppSessionContext and returns its representation.
+// PatchAppSession Updates a models.Pcf_PolAuth_AppSessionContext of the PCF at uri and returns its representation.
 // 3GPP TS 29.514 release 17 version 17.6.0
 // Resource structure: 5.3.1-1
 // Request/Response: 5.3.3.3.2
-func (s *npcfService) PatchAppSession(appSessionId string,
+func (s *npcfService) PatchAppSession(uri, appSessionId string,
 	ascUpdateData *models.Pcf_PolAuth_AppSessionContextUpdateData,
 ) (*models.Pcf_PolAuth_AppSessionContext, *models.ProblemDetails, error) {
-	uri, err := s.getPcfPolicyAuthUri()
-	if err != nil {
-		return nil, nil, err
-	}
-
 	client := s.getPolicyAuthClient(uri)
 
 	if client == nil {
@@ -297,17 +321,12 @@ func (s *npcfService) PatchAppSession(appSessionId string,
 	return modAppSessionRsp.Pcf_PolAuth_AppSessionContext, nil, nil
 }
 
-// DeleteAppSession Sends out a deleteAppSession API request to the PCF and returns either a status code,
+// DeleteAppSession Sends out a deleteAppSession API request to the PCF at uri and returns either a status code,
 // a problemDetails or an error format.
 // 3GPP TS 29.514 Release 17 version 17.6.0
 // Resource structure 5.3.1
 // Request/Response: 5.3.3.4.2
-func (s *npcfService) DeleteAppSession(appSessionId string) (int, *models.ProblemDetails, error) {
-	uri, err := s.getPcfPolicyAuthUri()
-	if err != nil {
-		return 0, nil, err
-	}
-
+func (s *npcfService) DeleteAppSession(uri, appSessionId string) (int, *models.ProblemDetails, error) {
 	client := s.getPolicyAuthClient(uri)
 
 	if client == nil {

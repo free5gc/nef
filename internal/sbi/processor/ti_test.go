@@ -517,7 +517,7 @@ func TestDeleteIndividualTrafficInfluenceSubscription(t *testing.T) {
 	correID2 := nefCtx.NewCorreID()
 	afSub2 := af1.NewSub(correID2, &tiSub3ForAf1)
 	af1.Subs[afSub2.SubID] = afSub2
-	afSub2.AppSessID = "12345"
+	afSub2.PcfPaUri, afSub2.AppSessID = "http://127.0.0.7:8000", "12345"
 	nefCtx.AddAf(af1)
 	af1.Mu.Unlock()
 
@@ -606,7 +606,7 @@ func TestPatchIndividualTrafficInfluenceSubscription(t *testing.T) {
 	correID2 := nefCtx.NewCorreID()
 	afSub2 := af1.NewSub(correID2, &tiSub3ForAf1)
 	af1.Subs[afSub2.SubID] = afSub2
-	afSub2.AppSessID = "12345"
+	afSub2.PcfPaUri, afSub2.AppSessID = "http://127.0.0.7:8000", "12345"
 	nefCtx.AddAf(af1)
 	af1.Mu.Unlock()
 
@@ -743,7 +743,7 @@ func TestPutIndividualTrafficInfluenceSubscription(t *testing.T) {
 	correID2 := nefCtx.NewCorreID()
 	afSub2 := af1.NewSub(correID2, &tiSub3ForAf1)
 	af1.Subs[afSub2.SubID] = afSub2
-	afSub2.AppSessID = "12345"
+	afSub2.PcfPaUri, afSub2.AppSessID = "http://127.0.0.7:8000", "12345"
 	nefCtx.AddAf(af1)
 	af1.Mu.Unlock()
 
