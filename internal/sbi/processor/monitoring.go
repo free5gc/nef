@@ -47,6 +47,9 @@ func (p *Processor) GetMonitoringEventSubscriptions(
 	var expiredAmfSubIDs []string
 	monSubs := make([]models.Nef_MonEvt_MonitoringEventSubscription, 0, len(af.MonSubs))
 	for id, sub := range af.MonSubs {
+		if sub.Pending {
+			continue
+		}
 		if sub.MonSub.MonitorExpireTime != nil && now.After(*sub.MonSub.MonitorExpireTime) {
 			if sub.CleanupTimer != nil {
 				sub.CleanupTimer.Stop()
@@ -114,9 +117,25 @@ func (p *Processor) PostMonitoringEventSubscription(
 		return
 	}
 
+	// AMF can notify before its create response arrives. Publish the correlation
+	// ID first, but keep the provisional subscription out of AF reads and deletes.
+	af.Mu.Lock()
+	monSubCtx := af.NewMonSub(correID, monSub)
+	monSub.Self = p.genMonitoringEventSubURI(afID, monSubCtx.SubID)
+	monSubCtx.Pending = true
+	af.MonSubs[monSubCtx.SubID] = monSubCtx
+	af.Mu.Unlock()
+
 	amfSubID, pd, err := p.Consumer().CreateEventSubscription(
 		supi, []models.Amf_EvtExpos_AmfEventType{amfEventType}, p.genAmfEventNotifyUri(), notifCorreID,
 		monSub.MaximumNumberOfReports, monSub.MonitorExpireTime)
+	if pd != nil || err != nil {
+		af.Mu.Lock()
+		if af.MonSubs[monSubCtx.SubID] == monSubCtx {
+			delete(af.MonSubs, monSubCtx.SubID)
+		}
+		af.Mu.Unlock()
+	}
 	switch {
 	case pd != nil:
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -133,13 +152,20 @@ func (p *Processor) PostMonitoringEventSubscription(
 	}
 
 	af.Mu.Lock()
-	monSubCtx := af.NewMonSub(correID, monSub)
-	monSubCtx.AmfSubID = amfSubID
-	af.MonSubs[monSubCtx.SubID] = monSubCtx
-	af.Log.Infoln("Monitoring event subscription is added")
-	if monSub.MonitorExpireTime != nil {
-		if d := time.Until(*monSub.MonitorExpireTime); d > 0 {
-			monSubCtx.CleanupTimer = time.AfterFunc(d, func() {
+	// A one-shot notification may already have consumed the subscription.
+	// Only now do we have the AMF ID needed to clean up the remote resource.
+	expiry := monSub.MonitorExpireTime
+	if af.MonSubs[monSubCtx.SubID] != monSubCtx || (expiry != nil && !time.Now().Before(*expiry)) {
+		if af.MonSubs[monSubCtx.SubID] == monSubCtx {
+			delete(af.MonSubs, monSubCtx.SubID)
+		}
+		af.Mu.Unlock()
+		p.cleanupAmfSubscription(monSubCtx.Log, amfSubID)
+	} else {
+		monSubCtx.AmfSubID = amfSubID
+		monSubCtx.Pending = false
+		if expiry != nil {
+			monSubCtx.CleanupTimer = time.AfterFunc(time.Until(*expiry), func() {
 				af.Mu.Lock()
 				if _, ok := af.MonSubs[monSubCtx.SubID]; !ok {
 					af.Mu.Unlock()
@@ -152,10 +178,10 @@ func (p *Processor) PostMonitoringEventSubscription(
 				p.cleanupAmfSubscription(monSubCtx.Log, subAmfID)
 			})
 		}
+		af.Mu.Unlock()
+		af.Log.Infoln("Monitoring event subscription is added")
 	}
-	af.Mu.Unlock()
 
-	monSub.Self = p.genMonitoringEventSubURI(afID, monSubCtx.SubID)
 	headers := map[string][]string{
 		"Location": {monSub.Self},
 	}
@@ -186,7 +212,7 @@ func (p *Processor) GetIndividualMonitoringEventSubscription(
 	af.Mu.Lock()
 
 	monSubCtx, ok := af.MonSubs[subID]
-	if !ok {
+	if !ok || monSubCtx.Pending {
 		af.Mu.Unlock()
 		pd := openapi.ProblemDetailsDataNotFound("Subscription is not found")
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, pd.Cause)
@@ -276,10 +302,11 @@ func lockMonitoringSubscription(
 ) (*nef_context.AfMonitoringSubscription, bool) {
 	af.Mu.RLock()
 	sub, ok := af.MonSubs[subID]
-	af.Mu.RUnlock()
-	if !ok {
+	if !ok || sub.Pending {
+		af.Mu.RUnlock()
 		return nil, false
 	}
+	af.Mu.RUnlock()
 
 	sub.OpMu.Lock()
 
@@ -351,6 +378,9 @@ func buildGpsi(externalId, msisdn string) string {
 // On failure it retains the amfSubID by scheduling one retry after 30 s; if the
 // retry also fails the amfSubID is logged at error level for operator intervention.
 func (p *Processor) cleanupAmfSubscription(log *logrus.Entry, amfSubID string) {
+	if amfSubID == "" {
+		return // POST handles cleanup once the AMF ID is known.
+	}
 	pd, err := p.Consumer().DeleteEventSubscription(amfSubID)
 	if pd == nil && err == nil {
 		return
