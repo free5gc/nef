@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	nef_context "github.com/free5gc/nef/internal/context"
@@ -178,6 +179,54 @@ func TestGetIndividualMonitoringEventSubscription(t *testing.T) {
 
 	nefCtx.DeleteAf(af1.AfID)
 	nefCtx.ResetCorreID()
+}
+
+func TestPostMonitoringEventSubscriptionExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"past", -time.Second},
+		{"now", 0},
+		{"future", time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				openapi.InterceptInnerHttp2Client(t, false)
+				afID := "expiry-" + tc.name
+				nefCtx := nefApp.Context()
+				defer nefCtx.DeleteAf(afID)
+				defer nefCtx.ResetCorreID()
+				initNRFDiscUDMSdmStub()
+				initUDMSdmGetSupiOrGpsiStub(http.StatusOK, "imsi-208930000000001")
+				initNRFDiscAMFStub()
+				initAMFEvtsCreateSubscriptionStub(http.StatusCreated, afID)
+				del := gock.New("http://127.0.0.18:8000/namf-evts/v1").Delete("/subscriptions/" + afID)
+				del.Reply(http.StatusNoContent)
+
+				sub := monSub1ForAf1
+				expiry := time.Now().Add(tc.delay)
+				sub.MonitorExpireTime = &expiry
+				sub.MaximumNumberOfReports = 0
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				nefApp.Processor().PostMonitoringEventSubscription(c, afID, &sub)
+				require.Equal(t, http.StatusCreated, w.Code)
+				af := nefCtx.GetAf(afID)
+				require.NotNil(t, af)
+				synctest.Wait()
+				if tc.delay > 0 {
+					require.False(t, del.Mock.Done())
+					time.Sleep(tc.delay)
+					synctest.Wait()
+				}
+				require.True(t, del.Mock.Done(), "expected AMF DELETE without a follow-up GET")
+				af.Mu.RLock()
+				defer af.Mu.RUnlock()
+				require.Empty(t, af.MonSubs)
+			})
+		})
+	}
 }
 
 func TestPostMonitoringEventSubscription(t *testing.T) {
