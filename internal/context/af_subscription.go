@@ -11,6 +11,7 @@ type AfSubscription struct {
 	SubID        string
 	TiSub        *models.Nef_TrafInfl_TrafficInfluSub
 	AppSessID    string // use in single UE case
+	PcfPaUri     string // API root of the PCF that has AppSessID
 	InfluID      string // use in multiple UE case
 	NotifCorreID string
 	Log          *logrus.Entry
